@@ -248,9 +248,10 @@ describe("RunCard (§3.19)", () => {
   });
 
   it("reports the action and the run it belongs to", async () => {
+    const user = userEvent.setup();
     const onAction = vi.fn();
     card({ status: "running" }, { onAction });
-    await userEvent.click(screen.getByRole("button", { name: "Steer" }));
+    await user.click(screen.getByRole("button", { name: "Steer" }));
     expect(onAction).toHaveBeenCalledWith(
       "steer",
       expect.objectContaining({ id: "b41c8e02" }),
@@ -267,16 +268,18 @@ describe("RunCard (§3.19)", () => {
  */
 describe("RunCard — Re-run in flight", () => {
   it("disables Re-run while the controller says this run is busy", async () => {
+    const user = userEvent.setup();
     const onAction = vi.fn();
     card({ status: "done" }, { onAction, busy: "rerun" });
 
     const button = screen.getByRole("button", { name: "Re-run" });
     expect(button).toBeDisabled();
-    await userEvent.click(button);
+    await user.click(button);
     expect(onAction).not.toHaveBeenCalled();
   });
 
   it("does not POST twice when the user double-clicks", async () => {
+    const user = userEvent.setup();
     resetConnection();
     const deferred: { settle: () => void } = { settle: () => {} };
     const inFlight = new Promise<void>((resolve) => {
@@ -320,8 +323,8 @@ describe("RunCard — Re-run in flight", () => {
     );
 
     const button = screen.getByRole("button", { name: "Re-run" });
-    await userEvent.click(button);
-    await userEvent.click(button);
+    await user.click(button);
+    await user.click(button);
 
     expect(button).toBeDisabled();
     expect(fetchMock).toHaveBeenCalledTimes(1);

@@ -9,6 +9,7 @@ import { FirstRunCard } from "./FirstRunCard";
 
 describe("the first-run card", () => {
   it("says what is wrong in the daemon's words and offers one way out", async () => {
+    const user = userEvent.setup();
     const onOpenSettings = vi.fn();
     render(
       <FirstRunCard
@@ -28,9 +29,7 @@ describe("the first-run card", () => {
     );
     expect(card).toHaveTextContent(FIRST_RUN_HINT);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: FIRST_RUN_ACTION }),
-    );
+    await user.click(screen.getByRole("button", { name: FIRST_RUN_ACTION }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

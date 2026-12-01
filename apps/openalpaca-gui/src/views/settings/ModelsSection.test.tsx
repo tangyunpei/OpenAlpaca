@@ -216,30 +216,31 @@ beforeEach(() => {
 
 describe("the provider switch", () => {
   it("is live, and asks for the opposite of what the row shows", async () => {
+    const user = userEvent.setup();
     render(<ModelsSection />);
 
     const ollama = screen.getByRole("switch", { name: "Enable ollama" });
     expect(ollama).toBeEnabled();
     expect(ollama).toHaveAttribute("aria-checked", "false");
 
-    await userEvent.click(ollama);
+    await user.click(ollama);
 
     expect(state.calls).toEqual([{ provider: "ollama", enabled: true }]);
     expect(useUiStore.getState().toast).toBe("ollama on — found 1 model");
   });
 
   it("turns a live provider off", async () => {
+    const user = userEvent.setup();
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Enable anthropic" }),
-    );
+    await user.click(screen.getByRole("switch", { name: "Enable anthropic" }));
 
     expect(state.calls).toEqual([{ provider: "anthropic", enabled: false }]);
     expect(useUiStore.getState().toast).toBe("anthropic off");
   });
 
   it("says what the 409 means rather than repeating the daemon's sentence", async () => {
+    const user = userEvent.setup();
     state.fail = new ApiError(
       "'anthropic' serves the default model 'claude-haiku-4-5'",
       409,
@@ -247,9 +248,7 @@ describe("the provider switch", () => {
     );
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Enable anthropic" }),
-    );
+    await user.click(screen.getByRole("switch", { name: "Enable anthropic" }));
 
     expect(useUiStore.getState().toast).toMatch(
       /serves the model you chat with — pick a different model first/,
@@ -257,6 +256,7 @@ describe("the provider switch", () => {
   });
 
   it("says inline when the bit was written but the provider did not load", async () => {
+    const user = userEvent.setup();
     // R60: `200 {enabled: true, loaded: false}` — the write happened, the
     // router has nothing. The switch stays on because the file says so, and
     // the row has to say the rest out loud rather than leave it in the log.
@@ -271,9 +271,7 @@ describe("the provider switch", () => {
     state.providers = { anthropic: provider(false) };
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Enable anthropic" }),
-    );
+    await user.click(screen.getByRole("switch", { name: "Enable anthropic" }));
 
     expect(screen.getByText(/on, but not loaded/i).textContent).toMatch(
       /No keys for Anthropic/,
@@ -281,11 +279,10 @@ describe("the provider switch", () => {
   });
 
   it("carries no such note when the provider did load", async () => {
+    const user = userEvent.setup();
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Enable ollama" }),
-    );
+    await user.click(screen.getByRole("switch", { name: "Enable ollama" }));
 
     expect(screen.queryByText(/on, but not loaded/i)).toBeNull();
   });
@@ -325,13 +322,12 @@ describe("picking a chat model", () => {
   ];
 
   it("keeps the configured chain when the orchestrator query is cold", async () => {
+    const user = userEvent.setup();
     state.models = catalogue;
     state.orchestrator = undefined;
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "claude-sonnet-4-6" }),
-    );
+    await user.click(screen.getByRole("button", { name: "claude-sonnet-4-6" }));
 
     expect(state.writes).toEqual([
       {
@@ -342,6 +338,7 @@ describe("picking a chat model", () => {
   });
 
   it("prefers the orchestrator's own chain when it has loaded", async () => {
+    const user = userEvent.setup();
     state.models = catalogue;
     state.orchestrator = {
       model: "claude-haiku-4-5",
@@ -349,9 +346,7 @@ describe("picking a chat model", () => {
     };
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "claude-sonnet-4-6" }),
-    );
+    await user.click(screen.getByRole("button", { name: "claude-sonnet-4-6" }));
 
     expect(state.writes[0]?.fallback_models).toEqual(["a", "b"]);
   });
@@ -434,6 +429,7 @@ describe("a provider that needs no key", () => {
   });
 
   it("can be switched on with no key, and is told what that found", async () => {
+    const user = userEvent.setup();
     state.providers = { ollama: provider(false, false) };
     state.result = {
       id: "ollama",
@@ -447,18 +443,19 @@ describe("a provider that needs no key", () => {
 
     const toggle = screen.getByRole("switch", { name: "Enable ollama" });
     expect(toggle).toBeEnabled();
-    await userEvent.click(toggle);
+    await user.click(toggle);
 
     expect(state.calls).toEqual([{ provider: "ollama", enabled: true }]);
     expect(useUiStore.getState().toast).toBe("ollama on — found 3 models");
   });
 
   it("lists its installed models and lets one become the chat model", async () => {
+    const user = userEvent.setup();
     state.providers = { ollama: provider(true, false) };
     state.models = [installed];
     render(<ModelsSection />);
 
-    await userEvent.click(screen.getByRole("button", { name: "qwen3:8b" }));
+    await user.click(screen.getByRole("button", { name: "qwen3:8b" }));
 
     expect(state.writes).toEqual([
       { model: "qwen3:8b", fallback_models: ["claude-sonnet-4-6"] },
@@ -472,38 +469,35 @@ describe("a provider that needs no key", () => {
  */
 describe("refreshing the catalogue", () => {
   it("asks the daemon and reports what came back", async () => {
+    const user = userEvent.setup();
     state.refreshResult = [
       { id: "qwen3:8b", provider: "ollama" },
       { id: "llama3.1", provider: "ollama" },
     ];
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /refresh models/i }),
-    );
+    await user.click(screen.getByRole("button", { name: /refresh models/i }));
 
     expect(state.refreshes).toBe(1);
     expect(useUiStore.getState().toast).toBe("2 models in the catalogue");
   });
 
   it("says an empty answer is empty rather than saying nothing", async () => {
+    const user = userEvent.setup();
     state.refreshResult = [];
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /refresh models/i }),
-    );
+    await user.click(screen.getByRole("button", { name: /refresh models/i }));
 
     expect(useUiStore.getState().toast).toMatch(/No models/);
   });
 
   it("surfaces a refusal", async () => {
+    const user = userEvent.setup();
     state.refreshFail = new Error("daemon unreachable");
     render(<ModelsSection />);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /refresh models/i }),
-    );
+    await user.click(screen.getByRole("button", { name: /refresh models/i }));
 
     expect(useUiStore.getState().toast).toBe(
       "Could not refresh — daemon unreachable",
@@ -578,9 +572,10 @@ describe("per-provider usage (GAP-08c, T50)", () => {
  */
 describe("adding a key", () => {
   it("opens the form from the card header, where the old toast was", async () => {
+    const user = userEvent.setup();
     render(<ModelsSection />);
 
-    await userEvent.click(screen.getByRole("button", { name: "Add key" }));
+    await user.click(screen.getByRole("button", { name: "Add key" }));
 
     expect(screen.getByRole("radiogroup", { name: "Provider" })).toBeVisible();
     expect(screen.getByRole("radio", { name: "anthropic" })).toHaveAttribute(
@@ -598,13 +593,14 @@ describe("adding a key", () => {
   });
 
   it("opens on the row's own provider from that row's Add key", async () => {
+    const user = userEvent.setup();
     state.providers = {
       anthropic: provider(true),
       ollama: provider(false, false),
     };
     render(<ModelsSection />);
 
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Add key for ollama" }),
     );
 
@@ -618,16 +614,15 @@ describe("adding a key", () => {
   });
 
   it("turns a switched-off provider on through the section's own switch path", async () => {
+    const user = userEvent.setup();
     state.providers = { anthropic: provider(false) };
     render(<ModelsSection />);
 
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Add key for anthropic" }),
     );
     expect(screen.getByText(/anthropic is switched off/)).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Turn anthropic on" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Turn anthropic on" }));
 
     // The same mutation, and the same toast, as the row's switch.
     expect(state.calls).toEqual([{ provider: "anthropic", enabled: true }]);
@@ -636,10 +631,11 @@ describe("adding a key", () => {
   });
 
   it("closes from the header button it was opened with", async () => {
+    const user = userEvent.setup();
     render(<ModelsSection />);
 
-    await userEvent.click(screen.getByRole("button", { name: "Add key" }));
-    await userEvent.click(screen.getByRole("button", { name: "Add key" }));
+    await user.click(screen.getByRole("button", { name: "Add key" }));
+    await user.click(screen.getByRole("button", { name: "Add key" }));
 
     expect(screen.queryByRole("radiogroup", { name: "Provider" })).toBeNull();
   });
@@ -695,6 +691,7 @@ describe("a provider's stored keys", () => {
   });
 
   it("makes a fallback key primary with `key_id`, not `id`", async () => {
+    const user = userEvent.setup();
     twoKeys();
     render(<ModelsSection />);
 
@@ -704,7 +701,7 @@ describe("a provider's stored keys", () => {
         name: "Make anthropic_1700000001 primary",
       }),
     ).toBeNull();
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Make anthropic_1700000002 primary" }),
     );
 
@@ -719,14 +716,15 @@ describe("a provider's stored keys", () => {
   });
 
   it("removes a key only on the second click", async () => {
+    const user = userEvent.setup();
     twoKeys();
     render(<ModelsSection />);
 
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Remove anthropic_1700000002" }),
     );
     expect(state.removals).toEqual([]);
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", {
         name: "Confirm removing anthropic_1700000002",
       }),
@@ -738,31 +736,33 @@ describe("a provider's stored keys", () => {
   });
 
   it("disarms when the click goes elsewhere, and deletes nothing", async () => {
+    const user = userEvent.setup();
     twoKeys();
     render(<ModelsSection />);
 
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Remove anthropic_1700000002" }),
     );
-    await userEvent.click(document.body);
+    await user.click(document.body);
 
     expect(
       screen.getByRole("button", { name: "Remove anthropic_1700000002" }),
     ).toHaveTextContent("Remove");
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Remove anthropic_1700000002" }),
     );
     expect(state.removals).toEqual([]);
   });
 
   it("disarms one key when another key's Remove is pressed", async () => {
+    const user = userEvent.setup();
     twoKeys();
     render(<ModelsSection />);
 
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Remove anthropic_1700000001" }),
     );
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Remove anthropic_1700000002" }),
     );
 

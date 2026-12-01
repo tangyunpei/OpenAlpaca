@@ -63,9 +63,10 @@ describe("WorkPane (§3.18)", () => {
   });
 
   it("prefers the caller's handlers over its own store actions", async () => {
+    const user = userEvent.setup();
     const { slotProps } = renderPane();
-    await userEvent.click(screen.getByRole("button", { name: "Full view" }));
-    await userEvent.click(
+    await user.click(screen.getByRole("button", { name: "Full view" }));
+    await user.click(
       screen.getByRole("button", { name: "Collapse work pane" }),
     );
     expect(slotProps.onFullView).toHaveBeenCalledOnce();
@@ -75,6 +76,7 @@ describe("WorkPane (§3.18)", () => {
   });
 
   it("falls back to the store when mounted with no handlers", async () => {
+    const user = userEvent.setup();
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -83,7 +85,7 @@ describe("WorkPane (§3.18)", () => {
         <WorkPane />
       </QueryClientProvider>,
     );
-    await userEvent.click(
+    await user.click(
       screen.getByRole("button", { name: "Collapse work pane" }),
     );
     expect(useUiStore.getState().workOpen).toBe(false);

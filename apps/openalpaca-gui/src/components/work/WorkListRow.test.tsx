@@ -82,9 +82,10 @@ describe("WorkListRow status → visual (§3.20, §3.24)", () => {
   });
 
   it("reports the run id on click", async () => {
+    const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<WorkListRow run={run()} selected={false} onSelect={onSelect} />);
-    await userEvent.click(screen.getByRole("button"));
+    await user.click(screen.getByRole("button"));
     expect(onSelect).toHaveBeenCalledWith("b41c8e02");
   });
 
