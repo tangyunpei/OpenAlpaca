@@ -130,12 +130,17 @@ conversation with no project works in its own folder under `scratch/`, which
 goes when the conversation is deleted.
 
 One thing lives outside that root: the webview's own `localStorage`. The app
-keeps the project you chose (`oa-project`), the pane widths (`oa-pane-widths`)
-and a mirror of the artifact pins (`oa-pins`) there, and WKWebView stores it
-under the app's bundle identifier in `~/Library`. Neither
-`OPENALPACA_HOME_STORE` nor `openalpaca config reset --factory` touches it, and
-it is the same whichever store the daemon serves, until a later build keeps
-those keys per store.
+keeps the project you chose (`oa-project:<root>`), the pane widths
+(`oa-pane-widths`) and a mirror of the artifact pins (`oa-pins:<root>`) there,
+and WKWebView stores it under the app's bundle identifier in `~/Library`.
+Neither `OPENALPACA_HOME_STORE` nor `openalpaca config reset --factory` touches
+it. The project and the pins are kept per store the daemon serves, so a second
+store starts with neither, and the first launch after this build starts with
+neither, once; the pane widths are one set per machine. At start, Send waits a
+moment for the daemon to say which store it serves (typing works meanwhile);
+if that cannot be read, one line says so, messages go with no project, and the
+saved project and pins come back when the daemon answers. A chat you started in
+that moment keeps its project; the saved one applies from your next New chat.
 
 ## Connection lifecycle
 

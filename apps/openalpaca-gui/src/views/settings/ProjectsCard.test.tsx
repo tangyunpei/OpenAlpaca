@@ -6,6 +6,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -13,11 +14,18 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  ensureConnection,
+  refreshConnection,
+  resetConnection,
+} from "@/lib/connection";
+import { fixtureHost } from "@/lib/host/fixture";
 import { ApiError } from "@/lib/http";
 import type { Project, Workspace } from "@/lib/api/workspaces";
-import { useProjectStore } from "@/stores/project";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import {
@@ -684,5 +692,250 @@ describe("Delete data… (storage design §6, ST-19)", () => {
 
     expect(await within(dialog).findByText(sentence)).toBeInTheDocument();
     expect(useProjectStore.getState().path).toBe(REPO.root);
+  });
+});
+
+/**
+ * N-GUI-1: the Projects list's two actions also follow a project held aside
+ * for the next new chat, follow the window through `followProject`, and move
+ * nothing when answered after the daemon was replaced while the served store
+ * was still unknown.
+ */
+describe("the Projects list and the served store (N-GUI-1)", () => {
+  const ROOT = "/stores/r";
+  const KEY = scopedKey(PROJECT_STORAGE_KEY, ROOT);
+  const store = () => useProjectStore.getState();
+
+  // The tests above leave the scope unknown and may leave a choice made in
+  // memory; these start from a window that has made none, and leave none.
+  beforeEach(() => {
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useProjectStore.setState({
+      path: null,
+      id: null,
+      choice: null,
+      starts: [],
+      deferred: null,
+      appChange: null,
+    });
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useProjectStore.setState({
+      path: null,
+      id: null,
+      choice: null,
+      starts: [],
+      deferred: null,
+      appChange: null,
+    });
+    resetConnection();
+    localStorage.clear();
+  });
+
+  /** The store's saved project waits for the next new chat. */
+  function deferREPO(): void {
+    localStorage.setItem(KEY, JSON.stringify({ root: REPO.root, id: REPO.id }));
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    store().noteChatStarted();
+    useStoreScope.getState().restore(ROOT);
+    store().restoreFor(ROOT);
+  }
+
+  async function confirmDelete(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(
+      await screen.findByRole("button", { name: "Delete data…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText(/^Deletes 2 conversations/);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete data" }),
+    );
+  }
+
+  async function confirmRepoint(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "Re-point…" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText(/^Recorded there:/);
+    await user.type(
+      within(dialog).getByLabelText("New project folder"),
+      MOVED.root,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Re-point" }));
+  }
+
+  it("a deleted project that waits for the next new chat is dropped with its saved value", async () => {
+    const user = userEvent.setup();
+    deferREPO();
+    expect(store().deferred?.project?.path).toBe(REPO.root);
+    api.list.mockResolvedValue([REPO]);
+    api.remove.mockImplementation(async (_path: string, dryRun: boolean) =>
+      plan(dryRun),
+    );
+    renderCard();
+    await confirmDelete(user);
+
+    await waitFor(() => expect(store().deferred).toEqual({ project: null }));
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(store().path).toBeNull();
+    expect(useUiStore.getState().toast).toBe(
+      `Deleted the data of ${REPO.root}.`,
+    );
+  });
+
+  it("a re-pointed project that waits for the next new chat follows its new root", async () => {
+    const user = userEvent.setup();
+    deferREPO();
+    api.list.mockResolvedValue([REPO]);
+    api.get.mockResolvedValue(recorded());
+    api.repoint.mockResolvedValue({
+      old_path: REPO.root,
+      new_path: MOVED.root,
+      moved: recorded().rows,
+      project: MOVED,
+    });
+    renderCard();
+    await confirmRepoint(user);
+
+    await waitFor(() =>
+      expect(store().deferred).toEqual({
+        project: { path: MOVED.root, id: MOVED.id },
+      }),
+    );
+    expect(JSON.parse(localStorage.getItem(KEY) ?? "null")).toEqual({
+      root: MOVED.root,
+      id: MOVED.id,
+    });
+    expect(store().path).toBeNull();
+  });
+
+  it("a delete or a re-point answered after the daemon changed while the store was unknown leaves the new store's project alone", async () => {
+    const A = {
+      baseUrl: "http://127.0.0.1:9999",
+      token: "test-token",
+      instanceId: "aaaa1111",
+    };
+    const B = {
+      baseUrl: "http://127.0.0.1:9998",
+      token: "test-token",
+      instanceId: "bbbb2222",
+    };
+    const keyB = scopedKey(PROJECT_STORAGE_KEY, "/stores/b");
+    const savedB = JSON.stringify({ root: REPO.root, id: REPO.id });
+
+    for (const action of ["delete", "repoint"] as const) {
+      resetConnection();
+      localStorage.clear();
+      localStorage.setItem(keyB, savedB);
+      useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+      useProjectStore.setState({
+        path: null,
+        id: null,
+        choice: null,
+        starts: [],
+        deferred: null,
+        appChange: null,
+      });
+      useUiStore.setState({ toast: null });
+      fixtureHost!.answerConnection(A);
+      await act(() => ensureConnection());
+      store().setPath(REPO.root, REPO.id);
+      store().noteChatStarted();
+
+      const user = userEvent.setup();
+      let answer: (value: unknown) => void = () => {};
+      const answered = new Promise((resolve) => {
+        answer = resolve;
+      });
+      api.list.mockResolvedValue([REPO]);
+      api.get.mockResolvedValue(recorded());
+      api.remove.mockImplementation((_path: string, dryRun: boolean) =>
+        dryRun ? Promise.resolve(plan(true)) : answered,
+      );
+      api.repoint.mockImplementation(() => answered);
+      const view = render(
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: {
+                queries: { retry: false },
+                mutations: { retry: false },
+              },
+            })
+          }
+        >
+          <ProjectsCard currentRoot={REPO.root} />
+        </QueryClientProvider>,
+      );
+      if (action === "delete") await confirmDelete(user);
+      else await confirmRepoint(user);
+
+      fixtureHost!.answerConnection(B);
+      await act(() => refreshConnection());
+      act(() => store().discardInterim());
+      expect(store().path).toBe(REPO.root);
+      act(() => {
+        useStoreScope.getState().restore("/stores/b");
+        store().restoreFor("/stores/b");
+      });
+      expect(store().deferred).toBeNull();
+
+      await act(async () =>
+        answer(
+          action === "delete"
+            ? plan(false)
+            : {
+                old_path: REPO.root,
+                new_path: MOVED.root,
+                moved: recorded().rows,
+                project: MOVED,
+              },
+        ),
+      );
+      await waitFor(() => expect(useUiStore.getState().toast).not.toBeNull());
+      expect(store().path).toBe(REPO.root);
+      expect(localStorage.getItem(keyB)).toBe(savedB);
+      expect(useUiStore.getState().toast).toBe(
+        action === "delete"
+          ? `Deleted the data of ${REPO.root}.`
+          : `Re-pointed to ${MOVED.root}: 2 conversations · 40 messages · 3 runs · 4 files.`,
+      );
+      view.unmount();
+    }
+  });
+
+  it("re-pointing the project a started chat holds keeps the store's saved project waiting", async () => {
+    const user = userEvent.setup();
+    const saved = JSON.stringify({ root: "/work/q", id: "id-q" });
+    localStorage.setItem(KEY, saved);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    store().setPath(REPO.root, REPO.id);
+    store().noteChatStarted();
+    store().discardInterim();
+    useStoreScope.getState().restore(ROOT);
+    store().restoreFor(ROOT);
+    expect(store().path).toBe(REPO.root);
+    const deferred = store().deferred;
+    expect(deferred?.project?.path).toBe("/work/q");
+
+    api.list.mockResolvedValue([REPO]);
+    api.get.mockResolvedValue(recorded());
+    api.repoint.mockResolvedValue({
+      old_path: REPO.root,
+      new_path: MOVED.root,
+      moved: recorded().rows,
+      project: MOVED,
+    });
+    renderCard(REPO.root);
+    await confirmRepoint(user);
+
+    await waitFor(() => expect(store().path).toBe(MOVED.root));
+    expect(localStorage.getItem(KEY)).toBe(saved);
+    expect(store().deferred).toBe(deferred);
+    expect(useUiStore.getState().toast).toBe(
+      `Re-pointed to ${MOVED.root}: 2 conversations · 40 messages · 3 runs · 4 files.`,
+    );
   });
 });

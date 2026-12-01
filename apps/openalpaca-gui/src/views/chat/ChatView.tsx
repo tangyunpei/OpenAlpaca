@@ -44,6 +44,7 @@ import {
 import { formatSpend } from "@/hooks/useUsage";
 import { usePublishConfirmation } from "@/stores/confirmation";
 import { useProjectStore } from "@/stores/project";
+import { useStoreScope } from "@/stores/store-scope";
 import {
   selectPanelOn,
   selectShowAside,
@@ -106,6 +107,10 @@ export default function ChatView({
   // `GET /v1/status` answers about the request's own project, so the path is
   // part of its key — the same one the rest of the window asks with.
   const projectPath = useProjectStore((s) => s.path);
+  // N-GUI-1: Send waits while the window first reads which store the daemon
+  // serves; a read that failed is said in one line, and Send is free again.
+  const storePhase = useStoreScope((s) => s.phase);
+  const storeMessage = useStoreScope((s) => s.message);
 
   const session = useChatSession();
   const sidebar = useSessionSidebar(session.laneKey, session.sessionId);
@@ -306,6 +311,12 @@ export default function ChatView({
                 Could not load this lane: {session.historyError.message}
               </p>
             )}
+            {storePhase === "failed" && (
+              <p className="mb-[20px] font-mono text-2xs-plus text-faint">
+                Could not read which store the daemon serves: {storeMessage}.
+                Its saved project and pins were not loaded.
+              </p>
+            )}
             {/* V9: the same line for the same reason — a snapshot that could
                 not be read is not "nothing is waiting", and a run blocked on
                 a prompt this window never drew will sit there until it times
@@ -356,6 +367,7 @@ export default function ChatView({
           onChange={session.setDraft}
           onSend={session.send}
           sending={session.sending}
+          held={storePhase === "pending"}
           steer={session.steer}
           onClearSteer={clearSteerTarget}
           attachments={session.attachments}

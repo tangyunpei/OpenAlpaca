@@ -24,7 +24,8 @@ import { createQueryClient } from "@/lib/query-client";
 import { qk } from "@/lib/query-keys";
 import { QueryProvider } from "@/lib/query-provider";
 import { useConfirmationStore } from "@/stores/confirmation";
-import { useProjectStore } from "@/stores/project";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import { AppFrame } from "./App";
@@ -123,6 +124,17 @@ function renderFrame(
 beforeEach(() => {
   resetConnection();
   installFetch();
+  useStoreScope.setState({
+    root: "/Users/dev/.openalpaca",
+    phase: "restored",
+    message: null,
+  });
+  useProjectStore.setState({
+    choice: null,
+    starts: [],
+    deferred: null,
+    appChange: null,
+  });
   useConfirmationStore.setState({ pending: null });
   useUiStore.setState({
     ...initialUi,
@@ -445,5 +457,60 @@ describe("The window's project (R22)", () => {
     );
     expect(useProjectStore.getState().path).toBe(OLD_ROOT);
     expect(useUiStore.getState().toast).toBeNull();
+  });
+
+  it("a project a started chat holds follows its re-point and leaves the store's saved project waiting", async () => {
+    rePointedElsewhere([
+      {
+        id: PROJECT_ID,
+        root: NEW_ROOT,
+        name: "-Users-dev-work-AlpacaLink",
+        missing: false,
+      },
+    ]);
+    const key = scopedKey(PROJECT_STORAGE_KEY, "/Users/dev/.openalpaca");
+    const saved = JSON.stringify({ root: "/Users/dev/saved", id: "id-q" });
+    localStorage.setItem(key, saved);
+    const deferred = { project: { path: "/Users/dev/saved", id: "id-q" } };
+    useProjectStore.setState({
+      path: OLD_ROOT,
+      id: PROJECT_ID,
+      starts: [1],
+      deferred,
+    });
+    renderFrame();
+
+    await waitFor(() => expect(useProjectStore.getState().path).toBe(NEW_ROOT));
+    expect(useUiStore.getState().toast).toBe(
+      `This window's project was re-pointed to ${NEW_ROOT}: its turns go there now.`,
+    );
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(useProjectStore.getState().deferred).toBe(deferred);
+    localStorage.removeItem(key);
+  });
+});
+
+describe("The served store (N-GUI-1)", () => {
+  afterEach(() => {
+    useProjectStore.setState({ path: null, id: null });
+  });
+
+  it("restores the served store's project when the daemon first answers", async () => {
+    const key = scopedKey(PROJECT_STORAGE_KEY, "/Users/dev/.openalpaca");
+    localStorage.setItem(
+      key,
+      JSON.stringify({ root: "/Users/dev/proj", id: "id-p" }),
+    );
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    renderFrame();
+
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/proj"),
+    );
+    expect(useStoreScope.getState()).toMatchObject({
+      phase: "restored",
+      root: "/Users/dev/.openalpaca",
+    });
+    localStorage.removeItem(key);
   });
 });

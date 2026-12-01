@@ -484,8 +484,15 @@ export function useChatSession(): ChatSession {
   const clearSteerTarget = useUiStore((s) => s.clearSteerTarget);
   const showToast = useUiStore((s) => s.showToast);
   // §4.7 item 2: the project the turn belongs to, sent as `x-workspace-path`.
-  // `null` (no project chosen) sends no header at all.
+  // `null` (no project chosen) sends no header at all. It is read at submit,
+  // so a send in flight keeps it. A chat turn or a queued follow-up sent
+  // before the window knows which store the daemon serves takes a start
+  // ticket (N-GUI-1): the chat keeps this routing when the store's saved
+  // project comes back late. A refusal withdraws the ticket; a steer takes
+  // none (it carries the run's own project).
   const projectPath = useProjectStore((s) => s.path);
+  const noteChatStarted = useProjectStore((s) => s.noteChatStarted);
+  const withdrawStart = useProjectStore((s) => s.withdrawStart);
 
   // An upload's bytes land in the project of the turn that will carry them
   // (D2): the resumed conversation's own when it has one, since R49 runs the
@@ -1172,6 +1179,7 @@ export function useChatSession(): ChatSession {
       }
       const label = steer?.label ?? shortTitle(steerTargetRunId);
       const targetId = steerTargetRunId;
+      const ticket = noteChatStarted();
       setSendError(null);
       setSending(true);
       setDraft("");
@@ -1200,6 +1208,7 @@ export function useChatSession(): ChatSession {
           // Never silent: each refusal gets its own sentence, and the text goes
           // back in the composer so a rejected queue does not cost the user
           // their message.
+          withdrawStart(ticket);
           const message = followupErrorMessage(error);
           setSendError(message);
           showToast(message);
@@ -1257,6 +1266,8 @@ export function useChatSession(): ChatSession {
     // Only the chips the daemon actually holds: an upload it refused never
     // travels, and the chip stays on screen saying why.
     const refs = attachments.refs;
+    const ticket = noteChatStarted();
+    let accepted = false;
 
     setSendError(null);
     setSending(true);
@@ -1281,23 +1292,33 @@ export function useChatSession(): ChatSession {
     });
 
     void stream
-      .send({
-        content: text,
-        ...(refs.length === 0 ? {} : { attachments: refs }),
-        ...(model === null ? {} : { model }),
-        ...workspaceOption(projectPath),
-        // A resumed conversation is addressed by id, and R49 then makes its
-        // project govern this turn instead of the header above. Nothing is
-        // sent while the sidebar has nothing pinned, which is what leaves R48
-        // free to open a new conversation on a project change.
-        ...(selectedSessionId === null ? {} : { sessionId: selectedSessionId }),
-      })
+      .send(
+        {
+          content: text,
+          ...(refs.length === 0 ? {} : { attachments: refs }),
+          ...(model === null ? {} : { model }),
+          ...workspaceOption(projectPath),
+          // A resumed conversation is addressed by id, and R49 then makes its
+          // project govern this turn instead of the header above. Nothing is
+          // sent while the sidebar has nothing pinned, which is what leaves R48
+          // free to open a new conversation on a project change.
+          ...(selectedSessionId === null
+            ? {}
+            : { sessionId: selectedSessionId }),
+        },
+        () => {
+          accepted = true;
+        },
+      )
       .then(() => {
         // Accepted: the files are the turn's now. A refusal leaves the chips
         // alone, so a retry does not re-upload what the daemon already holds.
         attachments.clear();
       })
       .catch((error: unknown) => {
+        // Only a turn the daemon did not accept gives its start back: one it
+        // accepted whose stream could not open has started all the same.
+        if (!accepted) withdrawStart(ticket);
         // A refused *session* is its own fact — archived elsewhere, or on
         // another lane — and reads nothing like a transport failure.
         setSendError(
@@ -1328,6 +1349,8 @@ export function useChatSession(): ChatSession {
     queueFollowup,
     clearSteerTarget,
     attachments,
+    noteChatStarted,
+    withdrawStart,
   ]);
 
   /**

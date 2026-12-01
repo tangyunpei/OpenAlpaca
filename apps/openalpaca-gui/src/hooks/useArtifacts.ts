@@ -12,6 +12,12 @@
  * answered — including a revert if the call failed. The list and detail queries
  * do the same reconciliation for every row they carry, so `oa-pins` can never
  * drift into claiming a pin the daemon does not have.
+ *
+ * The mirror is kept per served store (N-GUI-1, `stores/ui`). While the window
+ * does not yet know which store the daemon serves, an answer of a daemon it has
+ * since left writes no pin: a pin answered after the daemon was replaced in
+ * that moment, and a list page whose connection is gone by the time it would
+ * be mirrored, change nothing of the new store's pins.
  */
 
 import {
@@ -42,12 +48,36 @@ import {
 } from "@/lib/api/artifacts";
 import { getCachedConnection, subscribeConnection } from "@/lib/connection";
 import { qk } from "@/lib/query-keys";
+import {
+  useStoreScope,
+  watchReplacement,
+  type ReplacementWatch,
+} from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
-/** Mirror what the server said about these rows' pins into the local cache. */
+function cachedInstanceId(): string | null {
+  return getCachedConnection()?.instanceId ?? null;
+}
+
+/**
+ * Mirror what the server said about these rows' pins into the local cache.
+ *
+ * While the served store is not yet known, a page rendered under a connection
+ * that is no longer the cached one by the time this runs (the daemon replaced
+ * between the render and its effect) is not mirrored: it is the old daemon's.
+ */
 function useSyncedPins(artifacts: readonly Artifact[] | undefined): void {
+  const instanceId = useSyncExternalStore(
+    subscribeConnection,
+    cachedInstanceId,
+  );
   useEffect(() => {
     if (artifacts === undefined || artifacts.length === 0) return;
+    if (
+      useStoreScope.getState().phase !== "restored" &&
+      cachedInstanceId() !== instanceId
+    )
+      return;
     useUiStore
       .getState()
       .syncPins(
@@ -55,7 +85,7 @@ function useSyncedPins(artifacts: readonly Artifact[] | undefined): void {
           artifacts.map((artifact) => [artifact.id, artifact.pinned]),
         ),
       );
-  }, [artifacts]);
+  }, [artifacts, instanceId]);
 }
 
 export interface UseArtifactsOptions {
@@ -225,28 +255,42 @@ export interface PinVariables {
   pinned: boolean;
 }
 
-/** `PUT /v1/artifacts/{id}/pin`, optimistic in the local cache. */
+/**
+ * `PUT /v1/artifacts/{id}/pin`, optimistic in the local cache.
+ *
+ * A click made while the served store is not yet known carries a watch
+ * (N-GUI-1): if the daemon is replaced before the answer, while the store is
+ * still unknown, the answer writes no pin — the replacement dropped what was
+ * set in that moment, and the old daemon's answer must not make it again or
+ * reach the new store's pins. The lists are still asked again: they are the
+ * current daemon's, and they set the pin.
+ */
 export function useTogglePin(): UseMutationResult<
   ArtifactPinState,
   Error,
   PinVariables,
-  { previous: boolean }
+  { previous: boolean; watch: ReplacementWatch | null }
 > {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ id, pinned }: PinVariables) => setArtifactPinned(id, pinned),
     onMutate: ({ id, pinned }) => {
       const previous = useUiStore.getState().isPinned(id);
+      const watch = watchReplacement();
       useUiStore.getState().setPin(id, pinned);
-      return { previous };
+      return { previous, watch };
     },
     onError: (_error, { id }, context) => {
-      if (context !== undefined)
+      if (context !== undefined && context.watch?.replaced !== true)
         useUiStore.getState().setPin(id, context.previous);
     },
-    onSuccess: (state) => {
-      useUiStore.getState().setPin(state.id, state.pinned);
+    onSuccess: (state, _variables, context) => {
+      if (context?.watch?.replaced !== true)
+        useUiStore.getState().setPin(state.id, state.pinned);
       void client.invalidateQueries({ queryKey: qk.artifacts.all() });
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      context?.watch?.stop();
     },
   });
 }

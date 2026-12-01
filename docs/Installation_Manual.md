@@ -198,8 +198,8 @@ One thing the desktop app keeps outside the runtime root: the webview's own
 `localStorage` — the project you chose, the pane widths and a mirror of the
 artifact pins — which WKWebView stores under the app's bundle identifier in
 `~/Library`. Neither `OPENALPACA_HOME_STORE` nor `openalpaca config reset
---factory` touches it, `uninstall.sh` leaves it, and it is the same whichever
-store the daemon serves, until a later build keeps those keys per store.
+--factory` touches it, `uninstall.sh` leaves it, and the project and the pins
+are kept per store the daemon serves, the pane widths once per machine.
 
 When the CLI or the desktop app launches the daemon, it sets
 `OPENALPACA_CONFIG_DIR` to the runtime config directory above — that is the

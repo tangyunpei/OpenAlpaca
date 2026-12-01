@@ -520,10 +520,17 @@ belong on the daemon:
   (`stores/project.ts`), stored as JSON `{"root","id"}`: the `root` and `id`
   `POST /v1/workspaces` answered when the owner pressed `Use`, or the ones a
   re-point moved it to — the window follows a re-point made elsewhere by that
-  `id`. A plain string an earlier build wrote is read as that root with no
-  `id`, sent as it is and never followed. Absent means no header.
+  `id`. Kept per served store, under `oa-project:<root>`, `<root>` being
+  `GET /v1/status`'s `home_root` with trailing separators trimmed, and read
+  once a status answer of the window's own connection is in; a plain string
+  under that key is read as that root with no `id`, sent as it is and never
+  followed; the bare `oa-project` an earlier build wrote is never read. A
+  project chosen or cleared before that answer is kept in memory and saved
+  under the store when it arrives. Absent means no header.
 - `oa-pins` → a **cache** of the server-side pin state (`PUT /v1/artifacts/{id}/pin`
-  is the authority, and every server answer overwrites it).
+  is the authority, and every server answer overwrites it). Kept per served
+  store the same way (`oa-pins:<root>`); pins set or taken off before the
+  answer are merged into the stored ones; the bare `oa-pins` is never read.
 - `view`, `secId`, `libKind`, `artTab`/`panelTab`, `dense` (compact density),
   `workOpen`, `panelArt`, and the Memory view's `openMemoryId`, `memoryTab`,
   `memoryScope`, `memoryStatus` — in-memory only in the shipped client (`stores/ui.ts`

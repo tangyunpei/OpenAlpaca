@@ -6,6 +6,7 @@
  * usage/tasks hooks need mocking to exercise its rendering.
  */
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,7 +18,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DaemonStatus, SessionSweep } from "@/lib/api/types";
-import { useProjectStore } from "@/stores/project";
+import {
+  ensureConnection,
+  refreshConnection,
+  resetConnection,
+} from "@/lib/connection";
+import { fixtureHost } from "@/lib/host/fixture";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import daemonPaths from "@/lib/daemon-path.json";
@@ -1095,5 +1103,136 @@ describe("the Project card follows a re-point or a delete from the list (storage
       to: MOVED.root,
     });
     expect(screen.getByLabelText("Project path")).toHaveValue(MOVED.root);
+  });
+});
+
+/**
+ * N-GUI-1: while the window does not yet know which store the daemon serves,
+ * text typed in the Project field survives the store's own restore, and a
+ * Use answered after the daemon was replaced in that moment sets nothing.
+ */
+describe("the Project card while the served store is not yet known (N-GUI-1)", () => {
+  const A = {
+    baseUrl: "http://127.0.0.1:9999",
+    token: "test-token",
+    instanceId: "aaaa1111",
+  };
+  const B = {
+    baseUrl: "http://127.0.0.1:9998",
+    token: "test-token",
+    instanceId: "bbbb2222",
+  };
+
+  beforeEach(() => {
+    resetConnection();
+    localStorage.clear();
+    useUiStore.setState({ toast: null });
+    // The tests above leave the scope unknown and may leave a choice made
+    // in memory; these start from a window that has made none.
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useProjectStore.setState({
+      path: null,
+      id: null,
+      choice: null,
+      starts: [],
+      deferred: null,
+      appChange: null,
+    });
+  });
+
+  afterEach(() => {
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useProjectStore.setState({
+      path: null,
+      id: null,
+      choice: null,
+      starts: [],
+      deferred: null,
+      appChange: null,
+    });
+    resetConnection();
+    localStorage.clear();
+  });
+
+  it("keeps text typed in the project field when the saved project comes back", async () => {
+    const user = userEvent.setup();
+    const key = scopedKey(PROJECT_STORAGE_KEY, "/stores/a");
+    const saved = JSON.stringify({ root: "/Users/dev/saved", id: "id-s" });
+    localStorage.setItem(key, saved);
+    const typed = render(<ConnectionSection />);
+    await user.type(screen.getByLabelText("Project path"), "/Users/dev/typed");
+    act(() => {
+      useStoreScope.getState().restore("/stores/a");
+      useProjectStore.getState().restoreFor("/stores/a");
+    });
+    expect(useProjectStore.getState().path).toBe("/Users/dev/saved");
+    expect(screen.getByLabelText("Project path")).toHaveValue(
+      "/Users/dev/typed",
+    );
+    typed.unmount();
+
+    // An untouched field shows the project that came back.
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useProjectStore.setState({ path: null, id: null, appChange: null });
+    render(<ConnectionSection />);
+    act(() => {
+      useStoreScope.getState().restore("/stores/a");
+      useProjectStore.getState().restoreFor("/stores/a");
+    });
+    expect(screen.getByLabelText("Project path")).toHaveValue(
+      "/Users/dev/saved",
+    );
+  });
+
+  it("a project set with Use and answered after the daemon changed while the store was unknown is not set", async () => {
+    const beta = JSON.stringify({ root: "/work/beta", id: "id-b" });
+    const keyB = scopedKey(PROJECT_STORAGE_KEY, "/stores/b");
+    const answer = { id: "id-x", root: "/work/x", name: "x", missing: false };
+    type Held = { onSuccess?: (project: typeof answer) => void };
+
+    for (const replaced of [true, false]) {
+      resetConnection();
+      localStorage.clear();
+      localStorage.setItem(keyB, beta);
+      useStoreScope.setState({ root: null, phase: "pending", message: null });
+      useProjectStore.setState({ path: null, id: null, choice: null });
+      useUiStore.setState({ toast: null });
+      fixtureHost!.answerConnection(A);
+      await act(() => ensureConnection());
+      const user = userEvent.setup();
+      let held: Held | undefined;
+      choose.mutate.mockImplementationOnce((_path, options) => {
+        held = options;
+      });
+      const view = render(<ConnectionSection />);
+      await user.type(screen.getByLabelText("Project path"), "/work/x");
+      await user.click(screen.getByRole("button", { name: "Use" }));
+      expect(held).toBeDefined();
+
+      if (replaced) {
+        fixtureHost!.answerConnection(B);
+        await act(() => refreshConnection());
+        act(() => useProjectStore.getState().discardInterim());
+        act(() => held?.onSuccess?.(answer));
+        expect(useProjectStore.getState().path).toBeNull();
+        expect(useUiStore.getState().toast).toBeNull();
+        expect(screen.getByLabelText("Project path")).toHaveValue("/work/x");
+        act(() => {
+          useStoreScope.getState().restore("/stores/b");
+          useProjectStore.getState().restoreFor("/stores/b");
+        });
+        expect(useProjectStore.getState().path).toBe("/work/beta");
+        expect(localStorage.getItem(keyB)).toBe(beta);
+      } else {
+        // Answered on the same connection: Use works while the store is
+        // unknown, as at any other time.
+        act(() => held?.onSuccess?.(answer));
+        expect(useProjectStore.getState().path).toBe("/work/x");
+        expect(useUiStore.getState().toast).toBe(
+          "Project set to /work/x — new runs will use it",
+        );
+      }
+      view.unmount();
+    }
   });
 });

@@ -83,6 +83,7 @@ import {
   RELATIVE_PATH_COPY,
   useProjectStore,
 } from "@/stores/project";
+import { watchReplacement } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import { relativeTime } from "@/views/library/format";
@@ -587,6 +588,7 @@ function ProjectCard({
   resolvedRoot: string | null | undefined;
 }) {
   const path = useProjectStore((s) => s.path);
+  const appChange = useProjectStore((s) => s.appChange);
   const setPath = useProjectStore((s) => s.setPath);
   const showToast = useUiStore((s) => s.showToast);
   const choose = useChooseProject();
@@ -598,12 +600,18 @@ function ProjectCard({
   // `Use` would post it again, and after a delete that registers the deleted
   // project again, empty. Adjusted during render when the stored path changes
   // rather than remounted by `key`: a remount would drop the callbacks of a
-  // `Use` still in flight.
+  // `Use` still in flight. The served store's own restore (N-GUI-1: the
+  // saved project arriving, or dropped at a replacement — `appChange`) is
+  // followed only by an untouched field: text the person typed and has not
+  // used yet stays.
   const [seenPath, setSeenPath] = useState(path);
   if (path !== seenPath) {
     setSeenPath(path);
-    setDraft(path ?? "");
-    setRefusal(null);
+    const restored = appChange !== null && appChange.path === path;
+    if (!restored || draft === (seenPath ?? "")) {
+      setDraft(path ?? "");
+      setRefusal(null);
+    }
   }
 
   const trimmed = draft.trim();
@@ -615,13 +623,22 @@ function ProjectCard({
   function applyPath() {
     if (trimmed === "" || invalid || choose.isPending) return;
     setRefusal(null);
+    // Pressed while the served store is not yet known: an answer that comes
+    // after the daemon was replaced in that moment sets nothing (N-GUI-1).
+    // The field keeps the path, and Use can be pressed again.
+    const watch = watchReplacement();
     choose.mutate(trimmed, {
       onSuccess: (project) => {
+        watch?.stop();
+        if (watch?.replaced) return;
         setPath(project.root, project.id);
         setDraft(project.root);
         showToast(`Project set to ${project.root} — new runs will use it`);
       },
-      onError: (error) => setRefusal(error.message),
+      onError: (error) => {
+        watch?.stop();
+        setRefusal(error.message);
+      },
     });
   }
 

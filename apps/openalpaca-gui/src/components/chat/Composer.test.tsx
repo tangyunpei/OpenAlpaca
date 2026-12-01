@@ -287,3 +287,57 @@ describe("Composer — daemon stopped", () => {
     }
   });
 });
+
+/**
+ * N-GUI-1: while the window first reads which store the daemon serves, Send
+ * and Enter wait through the same gate, typing is free, and nothing new is
+ * said (Astra's "No extra waiting copy").
+ */
+describe("Composer — the store not yet known (N-GUI-1)", () => {
+  it("closes Send and Enter while the store is not yet known, and lets you type", () => {
+    const onChange = vi.fn();
+    const onSend = vi.fn();
+    const props: ComposerProps = {
+      blocked: false,
+      value: "audit the connectors",
+      onChange,
+      onSend,
+      models: MODELS,
+      model: "claude-sonnet-4-6",
+      modelPickerOpen: false,
+      onToggleModelPicker: vi.fn(),
+      onCloseModelPicker: vi.fn(),
+      onPickModel: vi.fn(),
+      onManageProviders: vi.fn(),
+      spend: "$0.0184",
+    };
+    const free = render(<Composer {...props} />);
+    const placeholder = screen
+      .getByLabelText("Message")
+      .getAttribute("placeholder");
+    const sendTitle = screen
+      .getByRole("button", { name: "Send" })
+      .getAttribute("title");
+    free.unmount();
+
+    const { rerender } = render(<Composer {...props} held />);
+    const textarea = screen.getByLabelText("Message");
+    expect(textarea).not.toHaveAttribute("readonly");
+    expect(textarea).toBeEnabled();
+    expect(textarea).toHaveAttribute("placeholder", placeholder ?? "");
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.getAttribute("title")).toBe(sendTitle);
+    expect(send).toBeDisabled();
+
+    fireEvent.change(textarea, { target: { value: "audit the plugins" } });
+    expect(onChange).toHaveBeenCalledWith("audit the plugins");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.click(send);
+    expect(onSend).not.toHaveBeenCalled();
+
+    rerender(<Composer {...props} held={false} />);
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+});

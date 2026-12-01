@@ -60,6 +60,7 @@ import { qk } from "@/lib/query-keys";
 import { QueryProvider } from "@/lib/query-provider";
 import { useConfirmationStore } from "@/stores/confirmation";
 import { useProjectStore } from "@/stores/project";
+import { useStoreScope } from "@/stores/store-scope";
 import { useSessionSelection } from "@/stores/session";
 import { useUiStore } from "@/stores/ui";
 
@@ -590,7 +591,18 @@ beforeEach(() => {
   resetConnection();
   useUiStore.setState({ ...initialUi, model: null, view: "chat" });
   useResolutions.getState().clear();
-  useProjectStore.setState({ path: null });
+  useStoreScope.setState({
+    root: "/Users/dev/.openalpaca",
+    phase: "restored",
+    message: null,
+  });
+  useProjectStore.setState({
+    path: null,
+    choice: null,
+    starts: [],
+    deferred: null,
+    appChange: null,
+  });
   useSessionSelection.setState({ selectedId: null, selectedWorkspaceId: null });
   vi.stubGlobal("EventSource", FakeEventSource);
   installFetch();

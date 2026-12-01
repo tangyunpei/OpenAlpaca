@@ -113,6 +113,11 @@ export interface ComposerProps {
   onChange: (value: string) => void;
   onSend: () => void;
   sending?: boolean;
+  /**
+   * The window is still reading which store the daemon serves (N-GUI-1):
+   * Send and Enter wait, typing does not, and nothing new is said.
+   */
+  held?: boolean;
   steer?: ComposerSteerTarget | null;
   onClearSteer?: () => void;
 
@@ -226,6 +231,7 @@ export function Composer(props: ComposerProps) {
     onChange,
     onSend,
     sending = false,
+    held = false,
     steer = null,
     onClearSteer,
     attachments = [],
@@ -355,9 +361,12 @@ export function Composer(props: ComposerProps) {
   // attached.
   const uploading = hasUploadInFlight(attachments);
   // A stopped daemon closes the same gate everything else does: Send and
-  // Enter both read `canSend`, and the draft stays editable and kept.
+  // Enter both read `canSend`, and the draft stays editable and kept. So
+  // does the moment the window first reads which store the daemon serves
+  // (`held`, N-GUI-1): the same gate, the same placeholder.
   const stopped = stopIntent !== null;
-  const canSend = value.trim() !== "" && !sending && !uploading && !stopped;
+  const canSend =
+    value.trim() !== "" && !sending && !uploading && !stopped && !held;
 
   return (
     <div

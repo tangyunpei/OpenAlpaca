@@ -8,20 +8,26 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getArtifactDiff, getArtifactText } from "@/lib/api/artifacts";
 import {
   bootstrapConnection,
+  ensureConnection,
   refreshConnection,
   resetConnection,
 } from "@/lib/connection";
 import { fixtureHost } from "@/lib/host/fixture";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
+import { PINS_STORAGE_KEY, useUiStore } from "@/stores/ui";
 
 import {
   useArtifactContentUrl,
   useArtifactDiff,
+  useArtifacts,
   useArtifactText,
+  useTogglePin,
 } from "./useArtifacts";
 
 // Only the two reads the id-guard tests observe; the tests above use the
@@ -191,5 +197,200 @@ describe("useArtifactText", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(getArtifactText).toHaveBeenCalledTimes(1);
     expect(vi.mocked(getArtifactText).mock.calls[0]?.[0]).toBe("a-1");
+  });
+});
+
+/**
+ * N-GUI-1: while the window does not yet know which store the daemon serves,
+ * an answer of a daemon it has since left writes no pin — a pin answered
+ * after the daemon was replaced in that moment, and a list page whose
+ * connection moved before it was mirrored.
+ */
+describe("pins while the served store is not yet known (N-GUI-1)", () => {
+  const A = {
+    baseUrl: "http://127.0.0.1:9999",
+    token: "test-token",
+    instanceId: "aaaa1111",
+  };
+  const B = {
+    baseUrl: "http://127.0.0.1:9998",
+    token: "test-token",
+    instanceId: "bbbb2222",
+  };
+  const PINS_A = scopedKey(PINS_STORAGE_KEY, "/stores/a");
+  const PINS_B = scopedKey(PINS_STORAGE_KEY, "/stores/b");
+
+  function row(id: string, pinned: boolean) {
+    return {
+      id,
+      name: `${id}.md`,
+      kind: "document",
+      mime_type: "text/markdown",
+      size_bytes: 10,
+      task_id: null,
+      task_title: null,
+      agent_id: null,
+      agent_template_id: null,
+      version: 1,
+      version_count: 1,
+      summary: null,
+      metadata: null,
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+      origin: "agent",
+      pinned,
+      missing: false,
+      path: `/stores/a/artifacts/${id}.md`,
+      project_root: null,
+      rel_path: `${id}.md`,
+      in_project: false,
+      openable: true,
+    };
+  }
+
+  function reset(): void {
+    resetConnection();
+    localStorage.clear();
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useUiStore.setState({ pins: {} });
+  }
+
+  afterEach(() => {
+    reset();
+    vi.unstubAllGlobals();
+  });
+
+  it("a pin answered after the daemon changed while the store was unknown leaves the new store's pins alone", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = String(input);
+        if ((init?.method ?? "GET") === "PUT" && url.includes("/pin")) {
+          return await new Promise<Response>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return new Response(JSON.stringify({ artifacts: [], total: 0 }), {
+          status: 200,
+        });
+      }),
+    );
+    const puts = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([, init]) => init?.method === "PUT").length;
+    const pinned = (value: boolean) =>
+      new Response(JSON.stringify({ id: "art-9", pinned: value }), {
+        status: 200,
+      });
+
+    const cases = [
+      "success after a replacement",
+      "error after a replacement",
+      "restored at the click",
+      "restored before the replacement",
+    ] as const;
+    for (const which of cases) {
+      reset();
+      localStorage.setItem(PINS_B, "{}");
+      fixtureHost!.answerConnection(A);
+      await act(() => ensureConnection());
+      if (which === "restored at the click") {
+        useStoreScope.getState().restore("/stores/a");
+      }
+      if (which === "error after a replacement") {
+        useUiStore.getState().setPin("art-9", true);
+      }
+      const { result, unmount } = renderHook(() => useTogglePin(), {
+        wrapper: wrapper(client()),
+      });
+      const asked = puts();
+      act(() =>
+        result.current.mutate({
+          id: "art-9",
+          pinned: which !== "error after a replacement",
+        }),
+      );
+      await waitFor(() => expect(puts()).toBe(asked + 1));
+      if (which === "restored before the replacement") {
+        useStoreScope.getState().restore("/stores/a");
+        useUiStore.getState().restorePinsFor("/stores/a");
+      }
+
+      fixtureHost!.answerConnection(B);
+      await act(() => refreshConnection());
+      if (useStoreScope.getState().phase !== "restored") {
+        // What the window does at that replacement (no AppFrame here).
+        useUiStore.getState().discardInterimPins();
+      }
+      await act(async () =>
+        answer(
+          which === "error after a replacement"
+            ? new Response(
+                JSON.stringify({ error: { code: "INTERNAL", message: "x" } }),
+                { status: 500 },
+              )
+            : pinned(true),
+        ),
+      );
+      await waitFor(() => expect(result.current.isPending).toBe(false));
+
+      if (which === "success after a replacement") {
+        expect(useUiStore.getState().isPinned("art-9")).toBe(false);
+        useStoreScope.getState().restore("/stores/b");
+        useUiStore.getState().restorePinsFor("/stores/b");
+        expect(localStorage.getItem(PINS_B)).toBe("{}");
+        expect(useUiStore.getState().isPinned("art-9")).toBe(false);
+      } else if (which === "error after a replacement") {
+        expect(useUiStore.getState().isPinned("art-9")).toBe(false);
+      } else {
+        expect(useUiStore.getState().isPinned("art-9")).toBe(true);
+        expect(JSON.parse(localStorage.getItem(PINS_A) ?? "null")).toEqual({
+          "art-9": true,
+        });
+      }
+      unmount();
+    }
+  });
+
+  it("a list page from a daemon the window has left is not mirrored while the store is unknown", async () => {
+    let first = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = String(input);
+        if (url.includes("/v1/artifacts") && first) {
+          first = false;
+          return new Response(
+            JSON.stringify({ artifacts: [row("art-9", true)], total: 1 }),
+            { status: 200 },
+          );
+        }
+        return await new Promise<Response>(() => {});
+      }),
+    );
+    fixtureHost!.answerConnection(A);
+    await act(() => ensureConnection());
+    const queryClient = client();
+    const trip = { armed: true };
+    renderHook(
+      () => {
+        const page = useArtifacts();
+        useLayoutEffect(() => {
+          if (trip.armed && page.data !== undefined) {
+            // The connection moves, and the cache is dropped, in the very
+            // commit that first shows A's page — as an instance change does.
+            trip.armed = false;
+            resetConnection();
+            queryClient.clear();
+          }
+        });
+      },
+      { wrapper: wrapper(queryClient) },
+    );
+    await waitFor(() => expect(trip.armed).toBe(false));
+    await act(async () => {});
+    expect(useUiStore.getState().isPinned("art-9")).toBe(false);
   });
 });

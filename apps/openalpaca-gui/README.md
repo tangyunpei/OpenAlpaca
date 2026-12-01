@@ -289,10 +289,11 @@ A **user** row's text is the message's `content`, never `display_text`. For a tu
 - `~/.openalpaca/config/` — created by the shell and passed to a daemon it spawns as `OPENALPACA_CONFIG_DIR`.
 - `OPENALPACA_HOME_STORE` (absolute path) moves the whole root, for the shell and the daemon alike. Without it the root is `~/.openalpaca`, and a relative `HOME` is no home: the store is refused ("Failed to determine the home directory"). The dev server's dev-server mode requires it set and absolute, with no fallback to `~/.openalpaca`.
 - Dev server: port 1420, strict (`tauri.conf.json` `devUrl` points at it); `src-tauri/` is excluded from the watcher. `VITE_OPENALPACA_HOST` (`fixture` or `dev-server`, with `OPENALPACA_HOME_STORE` for the latter) picks the browser's host, as above.
-- Per-machine `localStorage` keys:
-  - `oa-pane-widths` — the resizable column widths.
-  - `oa-project` — the chosen project's root and id, as JSON; the window follows a project re-pointed elsewhere by its id.
-  - `oa-pins` — a **cache** of artifact pins. The pin itself is daemon state (`PUT /v1/artifacts/{id}/pin`); every server answer overwrites the cache.
+- Per-machine `localStorage` key: `oa-pane-widths` — the resizable column widths.
+- Per-served-store `localStorage` keys, named by the store's root (`GET /v1/status`'s `home_root`) and read once the daemon has said which store it serves:
+  - `oa-project:<root>` — the chosen project's root and id, as JSON; the window follows a project re-pointed elsewhere by its id.
+  - `oa-pins:<root>` — a **cache** of artifact pins. The pin itself is daemon state (`PUT /v1/artifacts/{id}/pin`); every server answer overwrites the cache.
+  - The bare `oa-project` and `oa-pins` an earlier build wrote are left unread.
 
 ## Tests
 

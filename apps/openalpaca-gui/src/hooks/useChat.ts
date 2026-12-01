@@ -157,7 +157,12 @@ export interface ChatStreamController {
   /** A confirmation is pending — the composer is replaced by the banner. */
   blocked: boolean;
   active: boolean;
-  send: (options: SendChatOptions) => Promise<void>;
+  /**
+   * Send a turn and open its stream. `onAccepted` runs once the daemon has
+   * accepted the turn (`POST /v1/chat` answered), before the stream opens:
+   * a rejection after it is a turn that started, not one that was refused.
+   */
+  send: (options: SendChatOptions, onAccepted?: () => void) => Promise<void>;
   /**
    * Approve/deny the oldest pending confirmation, or a named one.
    *
@@ -303,11 +308,14 @@ export function useChatStream(
   }, [state.phase, client]);
 
   const send = useCallback(
-    async (options: SendChatOptions) => {
+    async (options: SendChatOptions, onAccepted?: () => void) => {
       handleRef.current?.close();
       handleRef.current = null;
 
       const { stream_id, lane_key } = await sendChatMessage(options);
+      // The POST was accepted: whatever happens to the stream below, the
+      // turn has started (N-GUI-1's start tickets read this).
+      onAccepted?.();
       // Immediately — the worker sleeps 100 ms and there is no replay.
       handleRef.current = await startChatStream({
         streamId: stream_id,

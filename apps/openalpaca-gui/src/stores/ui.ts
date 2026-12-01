@@ -6,11 +6,18 @@
  * the single-slot toast.
  *
  * Two things are persisted:
- *   `oa-pane-widths` — the three resizable columns (§4.6), per-machine by design
- *   `oa-pins`        — the artifact-pin **cache**. The pin itself lives on the
+ *   `oa-pane-widths` — the three resizable columns (§4.6), per-machine by design,
+ *                      loaded at first paint
+ *   `oa-pins:<root>` — the artifact-pin **cache**, per served store (N-GUI-1;
+ *                      `stores/store-scope`). The pin itself lives on the
  *                      daemon (`PUT /v1/artifacts/{id}/pin`); this mirror only
  *                      makes the star instant and survives a reload, and every
- *                      server answer overwrites it (`setPin` / `syncPins`).
+ *                      server answer overwrites it (`setPin` / `syncPins`). It
+ *                      is read once the daemon has said which store it serves
+ *                      (`restorePinsFor`): pins set or taken off before that
+ *                      are kept in memory and merged into the stored ones, and
+ *                      dropped if the daemon is replaced meanwhile. The bare
+ *                      `oa-pins` an earlier build wrote is never read.
  */
 
 import { create } from "zustand";
@@ -25,6 +32,7 @@ import {
   type PaneKey,
   type PaneWidths,
 } from "./pane-widths";
+import { scopedKey, useStoreScope } from "./store-scope";
 
 /**
  * The five top-level views. `memory` is the fifth (memory redesign G30, owner
@@ -39,12 +47,14 @@ export type ComposerMode = "steer" | "queue";
 /** Toast auto-dismiss, straight from the design. */
 export const TOAST_DURATION_MS = 2600;
 
+/** The base name of the key the pin cache is kept under, per served store. */
 export const PINS_STORAGE_KEY = "oa-pins";
 
-function loadPins(): Record<string, boolean> {
+/** The pin cache kept under the served store `root`'s key. */
+function loadPins(root: string): Record<string, boolean> {
   try {
     if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(PINS_STORAGE_KEY);
+    const raw = localStorage.getItem(scopedKey(PINS_STORAGE_KEY, root));
     if (raw === null) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return {};
@@ -60,10 +70,20 @@ function loadPins(): Record<string, boolean> {
   }
 }
 
-function savePins(pins: Record<string, boolean>): void {
+/**
+ * Keep the pin cache under the served store's key — under `root`, or the
+ * known store's; nothing while the store is not yet known.
+ */
+function savePins(
+  pins: Record<string, boolean>,
+  root: string | null = useStoreScope.getState().root,
+): void {
   try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(pins));
+    if (root === null || typeof localStorage === "undefined") return;
+    localStorage.setItem(
+      scopedKey(PINS_STORAGE_KEY, root),
+      JSON.stringify(pins),
+    );
   } catch {
     // Non-fatal: pins are a convenience.
   }
@@ -195,6 +215,13 @@ export interface UiState {
   /** Overwrite the cache from a server page — the row's `pinned` is the truth. */
   syncPins: (entries: Record<string, boolean>) => void;
   isPinned: (artifactId: string) => boolean;
+  /**
+   * The served store `root` is known: its stored pins, with every pin set or
+   * taken off since the start merged over them, saved under its key.
+   */
+  restorePinsFor: (root: string) => void;
+  /** The daemon was replaced while the store was unknown: drop those pins. */
+  discardInterimPins: () => void;
 
   /** The strictly-ordered Escape ladder. `"none"` ⇒ the caller should deny. */
   handleEscape: () => EscapeOutcome;
@@ -235,7 +262,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   toast: null,
 
   paneWidths: loadPaneWidths(),
-  pins: loadPins(),
+  // The served store's, read by `restorePinsFor`; until then only what this
+  // window set (in memory).
+  pins: {},
 
   setView: (view) => set({ view }),
   focusRun: (runId) => set({ view: "work", selectedRunId: runId }),
@@ -351,6 +380,14 @@ export const useUiStore = create<UiState>((set, get) => ({
     savePins(pins);
   },
   isPinned: (artifactId) => get().pins[artifactId] === true,
+  restorePinsFor: (root) => {
+    // A removal is kept as `false`, so the overlay is the merge: the stored
+    // pins plus the additions minus the removals made meanwhile.
+    const pins = { ...loadPins(root), ...get().pins };
+    set({ pins });
+    savePins(pins, root);
+  },
+  discardInterimPins: () => set({ pins: {} }),
 
   handleEscape: () => {
     const state = get();

@@ -20,16 +20,18 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { STOPPED_PLACEHOLDER } from "@/components/chat/Composer";
 import { useGlobalKeys } from "@/components/shell";
 import { clearConfirmationsOver } from "@/lib/confirmations-over";
-import { resetConnection } from "@/lib/connection";
+import { resetConnection, setStopIntent } from "@/lib/connection";
 import { daemonEvents, type ServerEvent } from "@/lib/events";
 import { fixtureHost } from "@/lib/host/fixture";
 import { qk } from "@/lib/query-keys";
 import { QueryProvider } from "@/lib/query-provider";
 import { revealLabel } from "@/lib/reveal";
 import { useConfirmationStore } from "@/stores/confirmation";
-import { useProjectStore } from "@/stores/project";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useSessionSelection } from "@/stores/session";
 import { useUiStore } from "@/stores/ui";
 
@@ -533,7 +535,18 @@ beforeEach(() => {
   // So does the record of prompts the daemon said are over (G1, Round G),
   // and these tests reuse request ids.
   clearConfirmationsOver();
-  useProjectStore.setState({ path: null });
+  useStoreScope.setState({
+    root: "/Users/dev/.openalpaca",
+    phase: "restored",
+    message: null,
+  });
+  useProjectStore.setState({
+    path: null,
+    choice: null,
+    starts: [],
+    deferred: null,
+    appChange: null,
+  });
   useSessionSelection.setState({ selectedId: null, selectedWorkspaceId: null });
   vi.stubGlobal("EventSource", FakeEventSource);
   installFetch();
@@ -5245,5 +5258,352 @@ describe("ChatView — reads from the latest render", () => {
       await screen.findByText("The one by the river."),
     ).toBeInTheDocument();
     expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
+/**
+ * N-GUI-1 (Astra's decisions of 2026-12-01 under the owner's delegation):
+ * Send waits while the window first reads which store the daemon serves; a
+ * read that fails is said in one line and messages go with no project; a
+ * chat started in that moment keeps the routing it started with, and the
+ * store's saved project is the default for the next New chat only. The scope
+ * and the stores are driven through their own actions in each test.
+ */
+describe("ChatView — the served store (N-GUI-1)", () => {
+  const ROOT = "/Users/dev/.openalpaca";
+  const KEY = scopedKey(PROJECT_STORAGE_KEY, ROOT);
+  const SAVED = JSON.stringify({ root: "/Users/dev/openalpaca", id: "id-o" });
+
+  afterEach(() => {
+    localStorage.removeItem(KEY);
+    setStopIntent(null);
+  });
+
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  function createPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/sessions",
+    );
+  }
+
+  it("sends nothing while the store is not yet known, then sends once it is", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+
+    fireEvent.change(box, { target: { value: "hello" } });
+    expect(box).toHaveValue("hello");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await settleSnapshot();
+    expect(chatPosts()).toHaveLength(0);
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("says in one line that the store could not be read, and sends with no project", async () => {
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    renderChat();
+    expect(
+      await screen.findAllByText(
+        "Could not read which store the daemon serves: boom. Its saved project and pins were not loaded.",
+      ),
+    ).toHaveLength(1);
+
+    await sendMessage("hello");
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+
+    act(() => setStopIntent("stopped_here"));
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "again" } });
+    expect(box).toHaveAttribute("placeholder", STOPPED_PLACEHOLDER);
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
+  it("keeps a chat it started with no project when the store comes back, and gives the store's project to the next new chat", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    // Hold the first `POST /v1/chat` (and only it) until the store is back.
+    const answered = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    let holding = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const answer = answered(input as RequestInfo, init);
+        if (
+          holding &&
+          (init?.method ?? "GET") === "POST" &&
+          new URL(String(input)).pathname === "/v1/chat"
+        ) {
+          holding = false;
+          await gate;
+        }
+        return answer;
+      }),
+    );
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    await act(async () => release());
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+    await act(async () => {
+      FakeEventSource.instances[0]?.emit("done", {
+        content: "done",
+        model: "claude-sonnet-4-6",
+        tokens_in: 1,
+        tokens_out: 1,
+        duration_ms: 10,
+      });
+    });
+
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(localStorage.getItem(KEY)).toBe(SAVED);
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(1));
+    expect(createPosts()[0]?.body).toEqual({
+      source: "gui",
+      workspace_path: "/Users/dev/openalpaca",
+    });
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca"),
+    );
+    fireEvent.change(box, { target: { value: "third" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(3));
+    expect(chatPosts()[2]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("a send in flight keeps the project it was submitted with", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await settleSnapshot();
+    // Hold the send between its submit and its request: the connection is
+    // read again, and that read waits.
+    act(() => resetConnection());
+    let land: (raw: unknown) => void = () => {};
+    fixtureHost!.answerOnce(
+      "ensureDaemonRunning",
+      () =>
+        new Promise((done) => {
+          land = done;
+        }),
+    );
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    act(() => useProjectStore.getState().setPath("/work/chosen"));
+    await act(async () =>
+      land({
+        baseUrl: "http://127.0.0.1:9999",
+        token: "test-token",
+        instanceId: "7f3a1122",
+      }),
+    );
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+  });
+
+  it("a refused New chat leaves the store's project waiting", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    renderChat();
+    await sendMessage("first");
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    const deferred = useProjectStore.getState().deferred;
+    expect(deferred?.project?.path).toBe("/Users/dev/openalpaca");
+
+    sessionWriteReply = () =>
+      new Response(
+        JSON.stringify({ error: { code: "INTERNAL", message: "no" } }),
+        { status: 500 },
+      );
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(1));
+    await settleSnapshot();
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(useProjectStore.getState().deferred).toBe(deferred);
+
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+
+    sessionWriteReply = () => json(sessionRow());
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(2));
+    expect(createPosts()[1]?.body).toEqual({
+      source: "gui",
+      workspace_path: "/Users/dev/openalpaca",
+    });
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca"),
+    );
+  });
+
+  it("a message the daemon accepted keeps the chat's project when its reply stream cannot open", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    chatSendReply = () => {
+      // The daemon took the turn; the window then loses its connection and
+      // cannot read it again, so the stream cannot open.
+      resetConnection();
+      fixtureHost!.answer("ensureDaemonRunning", () =>
+        Promise.reject(new Error("daemon gone")),
+      );
+      return json({ stream_id: "stream-1", lane_key: "user:gui" });
+    };
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(box).toHaveValue("first"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(chatPosts()).toHaveLength(1);
+
+    fixtureHost!.answerConnection({
+      baseUrl: "http://127.0.0.1:9999",
+      token: "test-token",
+      instanceId: "7f3a1122",
+    });
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(useProjectStore.getState().deferred?.project?.path).toBe(
+      "/Users/dev/openalpaca",
+    );
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+  });
+
+  it("keeps a conversation picked while the store was unknown when the store comes back", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Connector audit/ }),
+    );
+    await waitFor(() =>
+      expect(useSessionSelection.getState().selectedId).toBe("sess-live"),
+    );
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca");
+    await settleSnapshot();
+    expect(useSessionSelection.getState().selectedId).toBe("sess-live");
+
+    await sendMessage("into the picked one");
+    expect(chatPosts()[0]?.body).toMatchObject({ session_id: "sess-live" });
+    expect(chatPosts()[0]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("a refused message while the store cannot be read leaves the saved project to come back", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    chatSendReply = () =>
+      new Response(
+        JSON.stringify({ error: { code: "INTERNAL", message: "refused" } }),
+        { status: 500 },
+      );
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    await waitFor(() => expect(box).toHaveValue("first"));
+
+    // A steer to a running run is no start: it carries the run's own project.
+    act(() =>
+      useUiStore.setState({ steerTargetRunId: "run-1", composerMode: "steer" }),
+    );
+    fireEvent.change(box, { target: { value: "try the other branch" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(useUiStore.getState().steerTargetRunId).toBeNull(),
+    );
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca");
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
   });
 });

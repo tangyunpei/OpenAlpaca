@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PANE_DEFAULTS } from "./pane-widths";
+import { scopedKey, useStoreScope } from "./store-scope";
 import {
+  PINS_STORAGE_KEY,
   selectShowAside,
   selectWorkClosed,
   TOAST_DURATION_MS,
@@ -172,15 +174,22 @@ describe("toast", () => {
  * and survives a reload, and the server's own answer overwrites it.
  */
 describe("pins", () => {
+  const PINS_KEY = scopedKey(PINS_STORAGE_KEY, "/Users/dev/.openalpaca");
+
   beforeEach(() => {
+    useStoreScope.setState({
+      root: "/Users/dev/.openalpaca",
+      phase: "restored",
+      message: null,
+    });
     useUiStore.setState({ pins: {} });
-    localStorage.removeItem("oa-pins");
+    localStorage.removeItem(PINS_KEY);
   });
 
   it("writes optimistically and persists to localStorage", () => {
     useUiStore.getState().setPin("findings", true);
     expect(useUiStore.getState().isPinned("findings")).toBe(true);
-    expect(localStorage.getItem("oa-pins")).toBe('{"findings":true}');
+    expect(localStorage.getItem(PINS_KEY)).toBe('{"findings":true}');
 
     useUiStore.getState().setPin("findings", false);
     expect(useUiStore.getState().isPinned("findings")).toBe(false);
@@ -196,7 +205,7 @@ describe("pins", () => {
     expect(useUiStore.getState().isPinned("findings")).toBe(false);
     // A row the page did not carry keeps whatever it had.
     expect(useUiStore.getState().isPinned("notes")).toBe(true);
-    expect(localStorage.getItem("oa-pins")).toBe(
+    expect(localStorage.getItem(PINS_KEY)).toBe(
       '{"findings":false,"notes":true}',
     );
   });
@@ -209,6 +218,88 @@ describe("pins", () => {
 
     // Identity matters: a new object every fetch would re-render every row.
     expect(useUiStore.getState().pins).toBe(before);
+  });
+});
+
+/**
+ * N-GUI-1: the pin cache is kept per served store (`oa-pins:<root>`), read
+ * once the daemon has said which store it serves; the pane widths stay one
+ * set per machine, loaded at first paint.
+ */
+describe("pins per served store (N-GUI-1)", () => {
+  const KEY_A = scopedKey(PINS_STORAGE_KEY, "/stores/a");
+  const KEY_B = scopedKey(PINS_STORAGE_KEY, "/stores/b");
+
+  beforeEach(() => {
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    useUiStore.setState({ pins: {} });
+  });
+
+  it("never writes the bare pin key", () => {
+    useUiStore.getState().setPin("art-1", true);
+    useUiStore.getState().syncPins({ "art-2": true });
+    expect(localStorage.length).toBe(0);
+
+    useStoreScope.getState().restore("/stores/a");
+    useUiStore.getState().setPin("art-3", true);
+    useUiStore.getState().syncPins({ "art-4": true });
+    expect(localStorage.getItem(PINS_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(KEY_A)).not.toBeNull();
+  });
+
+  it("keeps the pins per store across a restart, and the widths for the machine from first paint", async () => {
+    const widths = JSON.stringify({ ...PANE_DEFAULTS, workW: 500 });
+    localStorage.setItem(KEY_A, '{"art-1":true}');
+    localStorage.setItem(KEY_B, "{}");
+    localStorage.setItem("oa-pane-widths", widths);
+
+    const relaunch = async () => {
+      vi.resetModules();
+      const scope = (await import("./store-scope")).useStoreScope;
+      const ui = (await import("./ui")).useUiStore;
+      return { scope, ui };
+    };
+
+    let { scope, ui } = await relaunch();
+    // Before any restore: the widths are the machine's, the pins nobody's.
+    expect(ui.getState().paneWidths.workW).toBe(500);
+    scope.getState().restore("/stores/a");
+    ui.getState().restorePinsFor("/stores/a");
+    expect(ui.getState().isPinned("art-1")).toBe(true);
+
+    ({ scope, ui } = await relaunch());
+    scope.getState().restore("/stores/b");
+    ui.getState().restorePinsFor("/stores/b");
+    expect(ui.getState().isPinned("art-1")).toBe(false);
+    expect(ui.getState().paneWidths.workW).toBe(500);
+    expect(localStorage.getItem("oa-pane-widths")).toBe(widths);
+  });
+
+  it("merges the pins changed while the store was unknown into the stored ones", () => {
+    localStorage.setItem(KEY_A, '{"a":true,"b":true}');
+    useUiStore.getState().setPin("b", false);
+    useUiStore.getState().setPin("c", true);
+    useUiStore.getState().syncPins({ d: true });
+
+    useStoreScope.getState().restore("/stores/a");
+    useUiStore.getState().restorePinsFor("/stores/a");
+    const merged = { a: true, b: false, c: true, d: true };
+    expect(useUiStore.getState().pins).toEqual(merged);
+    expect(JSON.parse(localStorage.getItem(KEY_A) ?? "null")).toEqual(merged);
+  });
+
+  it("drops the pins changed while the store was unknown when the daemon is replaced", () => {
+    localStorage.setItem(KEY_B, "{}");
+    useUiStore.getState().setPin("e", true);
+    useUiStore.getState().discardInterimPins();
+    expect(useUiStore.getState().isPinned("e")).toBe(false);
+
+    useStoreScope.getState().restore("/stores/b");
+    useUiStore.getState().restorePinsFor("/stores/b");
+    expect(useUiStore.getState().isPinned("e")).toBe(false);
+    expect(
+      JSON.parse(localStorage.getItem(KEY_B) ?? "null"),
+    ).not.toHaveProperty("e");
   });
 });
 
