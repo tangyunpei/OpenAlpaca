@@ -20,6 +20,7 @@ const confirmation: PendingToolConfirmation = {
   hidden: 0,
   count: 1,
   runId: "b41c8e02",
+  requestId: "req-1",
   approve,
   deny,
 };
@@ -61,5 +62,15 @@ describe("usePublishConfirmation", () => {
     rerender(<Publisher pending={{ ...confirmation }} />);
     expect(setPending.mock.calls.length).toBe(calls);
     setPending.mockRestore();
+  });
+
+  it("publishes the request the slot answers, and again when only it changes", () => {
+    const { rerender } = render(
+      <Publisher pending={{ ...confirmation, requestId: "req-1" }} />,
+    );
+    expect(useConfirmationStore.getState().pending?.requestId).toBe("req-1");
+
+    rerender(<Publisher pending={{ ...confirmation, requestId: "req-2" }} />);
+    expect(useConfirmationStore.getState().pending?.requestId).toBe("req-2");
   });
 });

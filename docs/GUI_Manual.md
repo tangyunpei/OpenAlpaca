@@ -377,7 +377,7 @@ cards. It affects nothing else.
 |---|---|
 | ⌘K / Ctrl+K | toggle the command palette |
 | Esc | ordered ladder: close the palette → close the artifact picker → leave the file panel for the Work pane → deny a pending tool confirmation |
-| ↵ | approve a pending tool confirmation (only while blocked, in chat, palette closed) |
+| ↵ on a focused Approve | approve the pending tool confirmation (Tab from the approval box) |
 | ⌘N | new background job |
 | ⌘⇧S | steer the active run |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Chat / Work / Library / Memory |
@@ -389,6 +389,13 @@ state does — `Steer …` needs a run in `GET /v1/tasks?status=active`, and
 `Approve …` needs a pending confirmation, which only the chat view knows about —
 and it appends a `Find <filename>` row per hit from `GET /v1/artifacts?q=` as
 you type.
+
+The highlight stays on the row you chose while rows come and go; if that row,
+or the request or run it was for, goes away, nothing is highlighted and ↵ does
+nothing until you choose again with an arrow key, Home, End, the pointer or by
+typing. An `Approve pending …` row approves only the request it was drawn for,
+while that request is still pending, and never on the ↵ that confirms an input
+method's text.
 
 ## Chat
 
@@ -487,24 +494,40 @@ sent into it is answered by the daemon's own sentence naming this screen.
 `Attach` button, the model picker, and today's spend. While a tool confirmation
 is pending the textarea is **not rendered at all** — `Approve`, `Deny` and
 `Always allow` replace it, which is why ↵ can never mean both "send" and
-"approve". `Always allow` sends `approval_scope: "entire_tool"`: the daemon
-stops asking about that tool for the rest of the current turn or run — the
-chat turn, the workflow's lead, or the one subagent that raised the prompt.
-It is not remembered beyond that, and one agent's approval does not cover
-another's; its "added to the allowlist" note appears only once the daemon has
-taken the answer. An answer is sent once: while it is on its way the buttons
-are disabled and a second ↵ or Esc does nothing.
+"approve". When a request becomes the one to answer, the keyboard focus moves
+to its approval box, which shows a focus ring. ↵ there does nothing: Tab to
+Approve, then ↵, approves it once. If you are typing in the command palette or
+a field (an input method's composition included), the focus waits and moves
+when you leave the field; finishing a composition does not move it. If you
+close the palette while a request waits, the field you opened it from gets its
+focus back once you release the key, and the request keeps waiting; if you
+opened it from anything else, or that field has gone (the message field goes
+when the request arrives), the request's box takes the focus instead — unless a
+palette command took you to another view. With no request waiting, closing the
+palette works as before. If you have moved to another control on purpose,
+before the request arrived or while it waited, the focus stays there until you
+open the palette; a control you move to while the palette is open keeps it when
+the palette closes. If the palette gives the focus back to a conversation title
+you were renaming, Esc there cancels the rename and the title you typed, and
+still denies the request, as Esc in that field always does. `Always allow`
+sends `approval_scope: "entire_tool"`: the daemon stops asking about that tool
+for the rest of the current turn or run — the chat turn, the workflow's lead,
+or the one subagent that raised the prompt. It is not remembered beyond that,
+and one agent's approval does not cover another's; its "added to the allowlist"
+note appears only once the daemon has taken the answer. An answer is sent once:
+while it is on its way the buttons are disabled and a second ↵ or Esc does
+nothing.
 
 **More than one prompt pending.** A lead running subagents in parallel can
-raise several prompts at once. `Approve`, `Deny`, `Always allow`, ↵ and the
-palette's `Approve pending …` row always answer the **oldest** one, while the
-transcript scrolls to the newest card. So with more than one pending, the card
-they answer is outlined in red, like the composer's own answer box, and says
-`Approve and Deny in the composer answer this card first — 1 of 2 pending,
-oldest first.`; each other card says its place and that the composer answers
-the card outlined in red first. The composer's bar and the palette's row add
-`oldest of 2 pending`. Answer the outlined card, and the next one takes its
-place.
+raise several prompts at once. `Approve`, `Deny`, `Always allow`, ↵ on the
+focused Approve and the palette's `Approve pending …` row always answer the
+**oldest** one, while the transcript scrolls to the newest card. So with more
+than one pending, the card they answer is outlined in red, like the composer's
+own answer box, and says `Approve and Deny in the composer answer this card
+first — 1 of 2 pending, oldest first.`; each other card says its place and that
+the composer answers the card outlined in red first. The composer's bar and the
+palette's row add `oldest of 2 pending`. Answer the outlined card, and the next
+one takes its place.
 
 **Hidden characters on an approval.** The card shows the exact values that will
 run, so every hidden character in the tool's name, its arguments and the asking

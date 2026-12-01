@@ -143,7 +143,7 @@ export interface ChatStreamOptions {
    * this view.
    *
    * `/v1/events` forwards every frame to every client with no lane filter, and
-   * a confirmation accepted here blocks the composer and arms Enter-approve —
+   * a confirmation accepted here blocks the composer and its approval box —
    * so answering one raised by a scheduled skill, a connector or a wake turn
    * would widen a foreign agent's run from this window. Omitted, every frame
    * is accepted, which is the pre-filter behaviour and is what a caller with

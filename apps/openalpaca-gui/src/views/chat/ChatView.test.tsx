@@ -18,9 +18,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { STOPPED_PLACEHOLDER } from "@/components/chat/Composer";
+import { CommandPalette } from "@/components/overlays";
 import { useGlobalKeys } from "@/components/shell";
 import { clearConfirmationsOver } from "@/lib/confirmations-over";
 import { resetConnection, setStopIntent } from "@/lib/connection";
@@ -330,15 +332,15 @@ function installEventBus() {
 const initialUi = useUiStore.getState();
 
 /**
- * The Enter/Escape confirmation rungs live in `useGlobalKeys` at the app root
- * (§4.5) and read the confirmation this view publishes, so the harness mounts
- * that one listener alongside the view.
+ * The Escape ladder's deny rung lives in `useGlobalKeys` at the app root
+ * (§4.5) and reads the confirmation this view publishes, so the harness mounts
+ * that one listener alongside the view. No window binding answers Enter: it
+ * approves only from a focused Approve (N-GUI-3).
  */
 function KeyLadder() {
   const pending = useConfirmationStore((s) => s.pending);
   useGlobalKeys({
     blocked: pending !== null,
-    onApprove: pending?.approve,
     onDeny: pending?.deny,
   });
   return null;
@@ -914,9 +916,17 @@ describe("ChatView — tool confirmation (§3.14, §3.16a)", () => {
   });
 
   it("approves on Enter and denies on Escape while blocked (§4.5)", async () => {
+    const user = userEvent.setup();
     await block();
 
-    fireEvent.keyDown(window, { key: "Enter" });
+    // N-GUI-3: Enter approves only from a focused Approve — Tab from the
+    // approval box, which took the focus when the request arrived.
+    expect(
+      screen.getByRole("group", { name: "Pending approval" }),
+    ).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
     await waitFor(() => {
       const posted = requests.find((request) =>
         request.url.includes("/v1/chat/confirmations/req-1"),
@@ -935,6 +945,607 @@ describe("ChatView — tool confirmation (§3.14, §3.16a)", () => {
       );
       expect(posted?.body).toEqual({ approved: false });
     });
+  });
+});
+
+/**
+ * N-GUI-3: an approval takes the keyboard focus per request, never Approve,
+ * and Enter answers only from a focused Approve (Astra's decisions of
+ * 2026-12-01 under the owner's delegation; the owner's ruling of 2026-11-21).
+ * The box waits while the command palette is open or a field holds the
+ * focus, and a palette closed while a request waits gives the field it was
+ * opened from its focus back. Every answer goes to this file's fake daemon:
+ * no test makes a live approval.
+ */
+describe("ChatView — the approval box takes the focus, never Approve (N-GUI-3)", () => {
+  type User = ReturnType<typeof userEvent.setup>;
+
+  function approvalBox(): HTMLElement {
+    return screen.getByRole("group", { name: "Pending approval" });
+  }
+
+  /** Every answer posted to one request. */
+  function answersTo(id: string): RecordedRequest[] {
+    return requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        request.url.endsWith(`/v1/chat/confirmations/${id}`),
+    );
+  }
+
+  /** Every answer posted to any request. */
+  function answers(): RecordedRequest[] {
+    return requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        request.url.includes("/v1/chat/confirmations/"),
+    );
+  }
+
+  async function raise(
+    source: FakeEventSource,
+    requestId: string,
+    toolName = "shell_execute",
+  ): Promise<void> {
+    await act(async () => {
+      source.emit("confirmation_requested", {
+        request_id: requestId,
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+      });
+    });
+  }
+
+  /** The SSE frame and its WebSocket twin, as another window sees it too. */
+  async function raiseWithTwin(
+    source: FakeEventSource,
+    requestId: string,
+    toolName: string,
+  ): Promise<void> {
+    await act(async () => {
+      source.emit("confirmation_requested", {
+        request_id: requestId,
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+      });
+      emitServerEvent({
+        type: "tool_confirmation_requested",
+        request_id: requestId,
+        agent_id: "orchestrator",
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+        stream_id: null,
+        lane_key: "user:gui",
+        task_id: null,
+      });
+    });
+  }
+
+  /** Another window answered it. */
+  async function answeredElsewhere(
+    requestId: string,
+    toolName: string,
+  ): Promise<void> {
+    await act(async () => {
+      emitServerEvent({
+        type: "tool_confirmation_resolved",
+        request_id: requestId,
+        agent_id: "orchestrator",
+        tool_name: toolName,
+        outcome: "approved",
+        stream_id: null,
+        lane_key: "user:gui",
+        task_id: null,
+      });
+    });
+  }
+
+  /** A click on the page: the header's title, which nothing can focus. */
+  async function clickPage(user: User): Promise<void> {
+    await user.click(screen.getByRole("heading", { name: "Chat", level: 1 }));
+  }
+
+  /** The one conversation's rename field, opened and half typed. */
+  async function renameTyped(user: User): Promise<HTMLElement> {
+    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    const field = screen.getByLabelText("Conversation title");
+    await user.type(field, " notes");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    return field;
+  }
+
+  /** The view with the real command palette beside it, as `AppFrame` has. */
+  function renderWithPalette(): void {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryProvider client={client} connectEvents={false}>
+        <KeyLadder />
+        <ChatView />
+        <CommandPalette />
+      </QueryProvider>,
+    );
+  }
+
+  /** ⌘K by the window's key ladder; the palette focuses its own input. */
+  function openPalette(): void {
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByRole("combobox")).toHaveFocus();
+  }
+
+  function focusIsInPalette(): void {
+    expect(
+      screen
+        .getByRole("dialog", { name: "Command palette" })
+        .contains(document.activeElement),
+    ).toBe(true);
+  }
+
+  async function twoPending(): Promise<FakeEventSource> {
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1", "shell_execute");
+    await raise(source, "req-2", "artifact_write");
+    return source;
+  }
+
+  /** Two pending; Tab to Approve and Enter answer the first. */
+  async function approveTheFirstOfTwo(user: User): Promise<HTMLElement> {
+    await twoPending();
+    const first = approvalBox();
+    expect(first).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    return first;
+  }
+
+  it("focuses the approval box, not Approve, when a request arrives", async () => {
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+
+    expect(approvalBox()).toHaveFocus();
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("takes the focus from the message field when the first request arrives", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    await user.click(screen.getByLabelText("Message"));
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+
+    await raise(source, "req-1");
+    // The block removed the field ("prior control gone").
+    expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("does nothing on Enter with the box focused", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    expect(approvalBox()).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(screen.getByText(eyebrow("shell_execute"))).toBeInTheDocument();
+  });
+
+  it("approves the request at the head once from Tab and Enter, oldest first", async () => {
+    const user = userEvent.setup();
+    await twoPending();
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: true });
+    await settleSnapshot();
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(answersTo("req-2")).toHaveLength(0);
+  });
+
+  it("moves the focus to the next request's box after an approval", async () => {
+    const user = userEvent.setup();
+    const first = await approveTheFirstOfTwo(user);
+
+    const next = approvalBox();
+    expect(next).not.toBe(first);
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("ignores a stray Enter after the first approval", async () => {
+    const user = userEvent.setup();
+    await approveTheFirstOfTwo(user);
+
+    await user.keyboard("{Enter}");
+    await settleSnapshot();
+    expect(answersTo("req-2")).toHaveLength(0);
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(
+      screen.getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps Escape's deny with the box focused", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    expect(approvalBox()).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: false });
+  });
+
+  it("keeps the focus where it is when the head does not change", async () => {
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    const box = approvalBox();
+    expect(box).toHaveFocus();
+
+    let focusins = 0;
+    const count = (): void => {
+      focusins += 1;
+    };
+    document.addEventListener("focusin", count);
+    try {
+      await raise(source, "req-2", "artifact_write");
+      await waitFor(() =>
+        expect(useConfirmationStore.getState().pending?.count).toBe(2),
+      );
+      expect(document.activeElement).toBe(box);
+      expect(approvalBox()).toBe(box);
+      expect(focusins).toBe(0);
+    } finally {
+      document.removeEventListener("focusin", count);
+    }
+  });
+
+  it("waits while the rename field holds the focus, and takes it when the field is left for the page", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("keeps waiting through a window switch away and back to the field", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+
+    // The window loses the focus and gets it back; the field stays the
+    // active element throughout (the browser's order).
+    fireEvent.focusOut(field, { relatedTarget: null });
+    fireEvent.focusIn(field);
+    expect(field).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("keeps waiting through an IME composition, and its end alone moves nothing", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+
+    fireEvent.compositionStart(field);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(approvalBox()).not.toHaveFocus();
+
+    fireEvent.compositionEnd(field);
+    expect(field).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    // A blur in the middle of a composition is a way out like any other.
+    fireEvent.compositionStart(field);
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    fireEvent.compositionEnd(field);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("leaves a deliberate Tab elsewhere alone, and does not take the focus later", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+
+    await user.tab();
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Rename" }),
+    );
+    expect(approvalBox()).not.toHaveFocus();
+
+    await clickPage(user);
+    expect(document.activeElement).toBe(document.body);
+    expect(approvalBox()).not.toHaveFocus();
+  });
+
+  it("waits while the command palette is open, and takes the focus once it has closed", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    openPalette();
+
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("gives the focus back to the rename field when the palette closes while a request waits", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(approvalBox()).not.toHaveFocus();
+
+    // The wait was kept there.
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("gives nothing back when the palette closes with no request waiting", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    await sendMessage("run the audit");
+    await renameTyped(user);
+    openPalette();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.getByLabelText("Conversation title")).toHaveValue(
+      "Connector audit notes",
+    );
+  });
+
+  it("gives the box the focus back when the palette closes after it was opened from the box", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    const box = approvalBox();
+    expect(box).toHaveFocus();
+    openPalette();
+
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(document.activeElement).toBe(box);
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("gives the request's box, and only it, the focus when the message field the palette was opened from is gone", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    await user.click(screen.getByLabelText("Message"));
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+    openPalette();
+
+    // The block removes the message field the palette was opened from.
+    await raise(source, "req-1");
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(document.activeElement).toBe(approvalBox());
+    expect(document.activeElement?.tagName).not.toBe("BUTTON");
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("keeps the destination a palette command navigated to", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+
+    await user.type(screen.getByRole("combobox"), "work");
+    expect(
+      screen.getByRole("option", { name: /Work — all runs/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+
+    expect(useUiStore.getState().view).toBe("work");
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("leaves a control the person focused while the palette was open alone", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+
+    // A keyboard-like focus: the dialog has no focus trap.
+    const startFresh = screen.getByRole("button", { name: "Start fresh" });
+    act(() => startFresh.focus());
+    expect(startFresh).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(startFresh);
+    expect(field).not.toHaveFocus();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("focuses the new head's box, never the old one's, when the head changes while the palette is open", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    const first = approvalBox();
+    expect(first).toHaveFocus();
+    openPalette();
+
+    await answeredElsewhere("req-1", "shell_execute");
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+
+    const next = approvalBox();
+    expect(next).toHaveFocus();
+    expect(next).not.toBe(first);
+    expect(first.isConnected).toBe(false);
+    expect(
+      within(next).getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(document.activeElement?.tagName).not.toBe("BUTTON");
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("ignores repeated Enter after the palette closes, and gives the rename field back only on the release", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    const dense = useUiStore.getState().dense;
+    openPalette();
+    await raise(source, "req-1");
+
+    await user.type(screen.getByRole("combobox"), "compact");
+    expect(
+      screen.getByRole("option", { name: /Toggle compact density/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    // Three keydowns (two of them repeats), then one release.
+    await user.keyboard("{Enter>3/}");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useUiStore.getState().dense).toBe(!dense);
+    // No repeat reached the field: the rename is still open, unsubmitted.
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    await user.keyboard("{Enter}{Enter}{Enter}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(screen.getByText(eyebrow("shell_execute"))).toBeInTheDocument();
+  });
+
+  it("gives a waiting focus to the new head when the first is answered elsewhere", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    const field = await renameTyped(user);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    expect(field).toHaveFocus();
+
+    await answeredElsewhere("req-1", "shell_execute");
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(field).toHaveFocus();
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    expect(
+      within(approvalBox()).getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+  });
+
+  it("takes the focus when the rename it waited on is submitted", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+
+    // Enter submits the one-input form; the field unmounts with no blur.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(approvalBox()).toHaveFocus());
+    expect(screen.queryByLabelText("Conversation title")).toBeNull();
+  });
+
+  it("leaves a deliberately focused sidebar button alone when a request arrives", async () => {
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    // A keyboard-like focus (a mouse click on a button does not focus it in
+    // WebKit).
+    const rename = await screen.findByRole("button", { name: "Rename" });
+    act(() => rename.focus());
+    expect(rename).toHaveFocus();
+
+    await raise(source, "req-1");
+    expect(rename).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
   });
 });
 

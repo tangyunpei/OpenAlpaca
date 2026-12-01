@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  fireEvent,
   render as renderRaw,
   screen,
   waitFor,
@@ -191,6 +192,7 @@ describe("CommandPalette (§3.33)", () => {
           toolName: "shell_execute",
           hidden: 0,
           count: 1,
+          requestId: "req-1",
           onApprove,
         }}
       />,
@@ -215,6 +217,7 @@ describe("CommandPalette (§3.33)", () => {
         hidden: 2,
         count: 2,
         runId: null,
+        requestId: "req-1",
         approve: vi.fn(),
         deny: vi.fn(),
       },
@@ -238,6 +241,7 @@ describe("CommandPalette (§3.33)", () => {
           toolName: `srv__${"x".repeat(200)}`,
           hidden: 0,
           count: 1,
+          requestId: "req-1",
           onApprove: vi.fn(),
         }}
       />,
@@ -312,15 +316,17 @@ describe("CommandPalette (§3.33)", () => {
 
 /**
  * The highlight when the rows change under it. The Approve row comes and goes
- * with the pending confirmation (it sits above the Go rows), so a highlight on
- * the last row has to move onto the new last row when the list shrinks, stay
- * there when it grows back, and Enter must run the row it is on.
+ * with the pending confirmation (it sits above the Go rows), and a row's
+ * target is part of what it is (N-GUI-3): the highlight belongs to a row and
+ * its target, stays on its row as rows come and go, and goes with it — and
+ * Enter runs only the row it is on.
  */
 describe("CommandPalette — the highlight across a changing list", () => {
   const PENDING = {
     toolName: "shell_execute",
     hidden: 0,
     count: 1,
+    requestId: "req-1",
     onApprove: vi.fn(),
   };
 
@@ -349,17 +355,17 @@ describe("CommandPalette — the highlight across a changing list", () => {
     expect(screen.getAllByRole("option")).toHaveLength(rows - 1);
     expect(selectedRows()).toEqual([rows - 2]);
 
-    // A new card: the row is back above, and the highlight stays where it
-    // was put rather than jumping back to the old last row.
+    // A new card: the row is back above, and the highlight stays on the
+    // command it was on, one row further down.
     rerender(<CommandPalette pendingConfirmation={PENDING} />);
     expect(screen.getAllByRole("option")).toHaveLength(rows);
-    expect(selectedRows()).toEqual([rows - 2]);
+    expect(selectedRows()).toEqual([rows - 1]);
 
     await user.keyboard("{ArrowDown}");
-    expect(selectedRows()).toEqual([rows - 1]);
+    expect(selectedRows()).toEqual([0]);
   });
 
-  it("runs the row the highlight moved onto when the list shrank", async () => {
+  it("runs the row still highlighted when the list shrank", async () => {
     const onApprove = vi.fn();
     const user = userEvent.setup();
     const { rerender } = render(
@@ -368,7 +374,8 @@ describe("CommandPalette — the highlight across a changing list", () => {
 
     await user.keyboard("{End}");
     rerender(<CommandPalette />);
-    // The new last row, found by its label, is the one highlighted.
+    // The highlighted row is still Settings — tools & extensions, now the
+    // last of fewer rows.
     const options = screen.getAllByRole("option");
     const last = options[options.length - 1];
     expect(last).toHaveAccessibleName(/Settings — tools & extensions/);
@@ -380,5 +387,203 @@ describe("CommandPalette — the highlight across a changing list", () => {
     expect(state.settingsSectionId).toBe("tools");
     expect(state.paletteOpen).toBe(false);
     expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  /** The combobox's `aria-activedescendant`, or null without one. */
+  function activeDescendant(): string | null {
+    return screen.getByRole("combobox").getAttribute("aria-activedescendant");
+  }
+
+  function option(name: RegExp): HTMLElement {
+    return screen.getByRole("option", { name });
+  }
+
+  it("keeps an unrelated command highlighted through list changes, and approves nothing", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<CommandPalette />);
+
+    // `New background job`, Steer, `Chat — conversation`, then Work.
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(option(/Work — all runs/)).toHaveAttribute("aria-selected", "true");
+
+    for (const pendingConfirmation of [
+      { ...PENDING, onApprove },
+      { ...PENDING, requestId: "req-2", onApprove },
+      undefined,
+    ]) {
+      rerender(<CommandPalette pendingConfirmation={pendingConfirmation} />);
+      const work = option(/Work — all runs/);
+      expect(work).toHaveAttribute("aria-selected", "true");
+      expect(selectedRows()).toHaveLength(1);
+      expect(activeDescendant()).toBe(work.id);
+    }
+
+    await user.keyboard("{Enter}");
+    expect(useUiStore.getState().view).toBe("work");
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it("clears the highlight when the highlighted Approve row's request is no longer pending", async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={{ ...PENDING, onApprove: first }} />,
+    );
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+
+    rerender(
+      <CommandPalette
+        pendingConfirmation={{
+          ...PENDING,
+          requestId: "req-2",
+          onApprove: second,
+        }}
+      />,
+    );
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+  });
+
+  it("clears the highlight when the highlighted row leaves the list", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />,
+    );
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+
+    rerender(<CommandPalette />);
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    // A row arriving is no reselection.
+    rerender(
+      <CommandPalette
+        pendingConfirmation={{ ...PENDING, requestId: "req-2", onApprove }}
+      />,
+    );
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    expect(useUiStore.getState().view).toBe("chat");
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it("approves the current request exactly once when its row is chosen", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+
+    await user.keyboard("{Enter}{Enter}");
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("chooses again only by a key, the pointer or a new query after the highlight cleared", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={PENDING} />,
+    );
+
+    /** The pointer on the Approve row, then its request answered elsewhere. */
+    async function clear(): Promise<void> {
+      rerender(<CommandPalette pendingConfirmation={PENDING} />);
+      await user.hover(option(/Approve pending/));
+      expect(option(/Approve pending/)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      rerender(<CommandPalette />);
+      expect(selectedRows()).toEqual([]);
+      expect(activeDescendant()).toBeNull();
+    }
+    const last = (): number => screen.getAllByRole("option").length - 1;
+
+    await clear();
+    await user.keyboard("{ArrowDown}");
+    expect(selectedRows()).toEqual([0]);
+
+    await clear();
+    await user.keyboard("{ArrowUp}");
+    expect(selectedRows()).toEqual([last()]);
+
+    await clear();
+    await user.keyboard("{Home}");
+    expect(selectedRows()).toEqual([0]);
+
+    await clear();
+    await user.keyboard("{End}");
+    expect(selectedRows()).toEqual([last()]);
+
+    await clear();
+    await user.hover(option(/Memory — notes/));
+    expect(option(/Memory — notes/)).toHaveAttribute("aria-selected", "true");
+
+    await clear();
+    await user.type(screen.getByRole("combobox"), "librar");
+    expect(option(/Library — artifacts/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("clears the highlight when the highlighted Steer row's run is no longer the active one", async () => {
+    const user = userEvent.setup();
+    const before = tasks.data;
+    try {
+      const { rerender } = render(<CommandPalette />);
+      await user.keyboard("{ArrowDown}");
+      expect(option(/Steer Connector audit/)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      // The same title, another run.
+      tasks.data = [{ id: "c52d9f13", title: "Connector audit" }];
+      rerender(<CommandPalette />);
+      expect(selectedRows()).toEqual([]);
+      expect(activeDescendant()).toBeNull();
+
+      await user.keyboard("{Enter}");
+      expect(useUiStore.getState().steerTargetRunId).toBeNull();
+      expect(useUiStore.getState().paletteOpen).toBe(true);
+    } finally {
+      tasks.data = before;
+    }
+  });
+
+  it("does not approve on the Enter that commits an input method's text", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+    const combobox = screen.getByRole("combobox");
+
+    fireEvent.keyDown(combobox, { key: "Enter", isComposing: true });
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    fireEvent.keyDown(combobox, { key: "Enter", keyCode: 229 });
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
   });
 });

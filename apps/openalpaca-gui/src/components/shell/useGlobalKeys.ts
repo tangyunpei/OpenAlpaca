@@ -8,16 +8,19 @@
  *                else picker open  close the artifact picker
  *                else panel open   `panelArt = null; workOpen = true`
  *                else blocked      `resolve("denied")`
- *   Enter        blocked, in chat,
- *                palette closed    preventDefault, `resolve("approved")`
+ *
+ * Enter is not bound here: it belongs to whatever has the focus. A pending
+ * approval is approved by Enter only on a focused Approve (N-GUI-3); the chat
+ * view's approval box takes the focus for each new request, and Enter on the
+ * box itself does nothing.
  *
  * The Escape ladder is strictly ordered — one if/else chain, not four
  * independent handlers — and lives in the UI store as `handleEscape()` so the
  * ordering is testable without a DOM. This hook only adds the last rung, which
  * needs a confirmation the store knows nothing about.
  *
- * `blocked`, `onApprove` and `onDeny` come from the chat view, which owns the
- * pending confirmation; until that lands the last rung is simply inert.
+ * `blocked` and `onDeny` come from the chat view, which owns the pending
+ * confirmation; until that lands the last rung is simply inert.
  */
 
 import { useEffect } from "react";
@@ -27,42 +30,12 @@ import { useUiStore } from "@/stores/ui";
 export interface GlobalKeyOptions {
   /** True while a tool confirmation is pending in the chat lane. */
   blocked?: boolean;
-  /** `resolve("approved")`. */
-  onApprove?: () => void;
   /** `resolve("denied")`. */
   onDeny?: () => void;
 }
 
-/** A field the user is typing into must keep Enter and Escape for itself. */
-function isTextEntry(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
-}
-
-/**
- * A focused control must keep Enter for **itself**, not have it stolen.
- *
- * Enter on a focused button is that button's activation: the browser turns the
- * keypress into a click. The window binding's `preventDefault()` suppresses
- * that, so without this guard Tab-ing to `Deny` and pressing Enter ran
- * `onApprove()` — the exact inverse of what the user asked for. Anything the
- * keyboard can activate counts, not only `<button>`: a link, an
- * ARIA button, a `<summary>`.
- */
-function isActivatableControl(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.closest('button, a[href], [role="button"], summary') !== null;
-}
-
 export function useGlobalKeys({
   blocked = false,
-  onApprove,
   onDeny,
 }: GlobalKeyOptions = {}): void {
   useEffect(() => {
@@ -73,10 +46,8 @@ export function useGlobalKeys({
         return;
       }
 
-      const state = useUiStore.getState();
-
       if (event.key === "Escape") {
-        const outcome = state.handleEscape();
+        const outcome = useUiStore.getState().handleEscape();
         if (outcome !== "none") {
           event.preventDefault();
           return;
@@ -85,28 +56,10 @@ export function useGlobalKeys({
           event.preventDefault();
           onDeny();
         }
-        return;
-      }
-
-      if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        blocked &&
-        !state.paletteOpen &&
-        state.view === "chat" &&
-        onApprove !== undefined &&
-        // The composer is unmounted while blocked (§4.5), but the palette input
-        // and any other field must still get their own Enter — and so must a
-        // focused button, whose own Enter is its click.
-        !isTextEntry(event.target) &&
-        !isActivatableControl(event.target)
-      ) {
-        event.preventDefault();
-        onApprove();
       }
     }
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [blocked, onApprove, onDeny]);
+  }, [blocked, onDeny]);
 }

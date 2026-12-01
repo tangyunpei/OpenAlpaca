@@ -290,6 +290,7 @@ describe("AppFrame", () => {
         hidden: 0,
         count: 1,
         runId: "b41c8e02",
+        requestId: "req-1",
         approve,
         deny,
       },
@@ -308,8 +309,10 @@ describe("AppFrame", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deny).not.toHaveBeenCalled();
 
+    // No window binding answers Enter: it approves only from a focused
+    // Approve (N-GUI-3).
     fireEvent.keyDown(window, { key: "Enter" });
-    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveBeenCalled();
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(deny).toHaveBeenCalledTimes(1);

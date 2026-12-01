@@ -40,6 +40,7 @@ describe("buildCommands (§3.33)", () => {
           toolName: "shell_execute",
           hidden: 0,
           count: 1,
+          requestId: "req-1",
           approve: vi.fn(),
         },
       }),
@@ -61,13 +62,14 @@ describe("buildCommands (§3.33)", () => {
     expect(steerRun).toHaveBeenCalledWith("b41c8e02");
   });
 
-  it("draws Approve's ↵ without claiming the key useGlobalKeys owns", () => {
+  it("draws Approve's ↵ as the palette list's key, with no matcher", () => {
     const commands = buildCommands(
       input({
         pendingConfirmation: {
           toolName: "shell_execute",
           hidden: 0,
           count: 1,
+          requestId: "req-1",
           approve: vi.fn(),
         },
       }),
@@ -88,6 +90,7 @@ describe("buildCommands (§3.33)", () => {
           toolName: "srv__rm\u{202E}fdp\u{200B}\n",
           hidden: 0,
           count: 1,
+          requestId: "req-1",
           approve: vi.fn(),
         },
       }),
@@ -110,6 +113,7 @@ describe("buildCommands (§3.33)", () => {
             toolName: "shell_execute",
             hidden,
             count: 1,
+            requestId: "req-1",
             approve: vi.fn(),
           },
         }),
@@ -132,6 +136,7 @@ describe("buildCommands (§3.33)", () => {
           toolName: "shell_execute",
           hidden: 0,
           count: 3,
+          requestId: "req-1",
           approve: vi.fn(),
         },
       }),

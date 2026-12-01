@@ -12,7 +12,12 @@
  *
  *  * **Filtering and keyboard navigation are real.** §3.33 says the export
  *    implements neither and prescribes a substring match over `group + label`;
- *    ↑/↓/Home/End move the selection and ↵ runs it.
+ *    ↑/↓/Home/End move the selection and ↵ runs it. The highlight belongs to
+ *    a row and its target, not to a position (N-GUI-3): it stays on its row as
+ *    the list changes, and when the row or its target goes nothing is
+ *    highlighted — and ↵ does nothing — until a key, the pointer or a new
+ *    query chooses again. The ↵ that commits an input method's text never
+ *    runs an `Approve` row.
  *  * **The `Find <filename>` rows are a query.** `GET /v1/artifacts?q=` is
  *    asked for whatever was typed and one row is appended per hit, opening that
  *    artifact in the Library on the Preview tab. No text, no rows — the palette
@@ -54,6 +59,15 @@ export function CommandPalette({ pendingConfirmation }: CommandPaletteProps) {
 /** Enough hits to be useful without pushing the commands off the dialog. */
 const FIND_LIMIT = 5;
 
+/**
+ * The highlight, by identity: `first` is resolved once to the first row (on
+ * open and on each new query, or to the first row to arrive), `row` holds a
+ * command's id — its target included — and `none` is a cleared highlight
+ * waiting for a deliberate choice.
+ */
+type Highlight =
+  { kind: "first" } | { kind: "row"; id: string } | { kind: "none" };
+
 function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
   const openArtifact = useUiStore((s) => s.openArtifact);
@@ -61,7 +75,7 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
   const commands = useCommandCatalog(pendingConfirmation);
 
   const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [highlight, setHighlight] = useState<Highlight>({ kind: "first" });
   const inputRef = useRef<HTMLInputElement>(null);
 
   const needle = query.trim();
@@ -90,16 +104,25 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
     return [...matched, ...finds];
   }, [commands, query, needle, artifacts.data, openArtifact, setPaletteOpen]);
 
-  // A shrinking result set must never leave the cursor past the end. Adjusted
-  // while rendering, so the clamped index is stored — the keys move on from
-  // it — and in place in the same render as the shrink.
-  const [shownLength, setShownLength] = useState(results.length);
-  if (results.length !== shownLength) {
-    setShownLength(results.length);
-    setActiveIndex(
-      results.length === 0 ? 0 : Math.min(activeIndex, results.length - 1),
-    );
+  // The highlight follows its row as the list changes, never a position.
+  // Adjusted while rendering, in place in the same render as the change:
+  // `first` resolves once to the first row, and a row that is gone — or
+  // whose target is (its id carries it) — clears the highlight. Nothing
+  // silently moves it onto another row.
+  const firstRow = results[0];
+  if (highlight.kind === "first" && firstRow !== undefined) {
+    setHighlight({ kind: "row", id: firstRow.id });
+  } else if (
+    highlight.kind === "row" &&
+    !results.some((command) => command.id === highlight.id)
+  ) {
+    setHighlight({ kind: "none" });
   }
+  const activeIndex =
+    highlight.kind === "row"
+      ? results.findIndex((command) => command.id === highlight.id)
+      : -1;
+  const active = activeIndex >= 0 ? results[activeIndex] : undefined;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -112,35 +135,59 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (results.length === 0) return;
+      const choose = (command: Command | undefined): void => {
+        if (command !== undefined) {
+          setHighlight({ kind: "row", id: command.id });
+        }
+      };
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActiveIndex((index) => (index + 1) % results.length);
+        // From no highlight, the first row.
+        choose(
+          activeIndex >= 0
+            ? results[(activeIndex + 1) % results.length]
+            : results[0],
+        );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActiveIndex(
-          (index) => (index - 1 + results.length) % results.length,
+        // From no highlight, the last row.
+        choose(
+          results[
+            activeIndex >= 0
+              ? (activeIndex - 1 + results.length) % results.length
+              : results.length - 1
+          ],
         );
         return;
       }
       if (event.key === "Home") {
         event.preventDefault();
-        setActiveIndex(0);
+        choose(results[0]);
         return;
       }
       if (event.key === "End") {
         event.preventDefault();
-        setActiveIndex(results.length - 1);
+        choose(results[results.length - 1]);
         return;
       }
       if (event.key === "Enter") {
+        // The Enter that commits an input method's text is the input
+        // method's: it never runs an `Approve` row ("compositionend alone
+        // must not … approve"). Every other row runs as before.
+        if (
+          active?.group === "Approve" &&
+          (event.nativeEvent.isComposing || event.keyCode === 229)
+        ) {
+          return;
+        }
         event.preventDefault();
-        const command = results[activeIndex];
-        if (command !== undefined) runCommand(command);
+        // With nothing highlighted, Enter does nothing.
+        if (active !== undefined) runCommand(active);
       }
     },
-    [activeIndex, results, runCommand],
+    [active, activeIndex, results, runCommand],
   );
 
   return (
@@ -168,15 +215,13 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
             aria-expanded
             aria-controls="oa-palette-list"
             aria-activedescendant={
-              results[activeIndex] === undefined
-                ? undefined
-                : `oa-palette-${results[activeIndex].id}`
+              active === undefined ? undefined : `oa-palette-${active.id}`
             }
             aria-label="Run a command"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActiveIndex(0);
+              setHighlight({ kind: "first" });
             }}
             placeholder="Run a command, steer a task, find an artifact…"
             className="min-w-0 flex-1 border-none bg-transparent font-sans text-lg text-ink outline-none placeholder:text-faint"
@@ -187,12 +232,12 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
         </div>
 
         <div id="oa-palette-list" role="listbox" className="p-[8px]">
-          {results.map((command, index) => (
+          {results.map((command) => (
             <PaletteRow
               key={command.id}
               command={command}
-              active={index === activeIndex}
-              onHover={() => setActiveIndex(index)}
+              active={command.id === active?.id}
+              onHover={() => setHighlight({ kind: "row", id: command.id })}
               onRun={() => runCommand(command)}
             />
           ))}

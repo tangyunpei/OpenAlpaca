@@ -3,8 +3,9 @@
  *
  * The blocked state is the important one: while a tool confirmation is
  * pending the textarea is **not rendered at all** (§3.16a). The action bar
- * replaces it, which is also why the global `Enter → approve` binding in §4.5
- * can never collide with `Enter → send`.
+ * replaces it, so `Enter → send` and an approval can never collide: no window
+ * binding approves (N-GUI-3) — the chat view's approval box around this bar
+ * takes the focus, and ↵ approves only from a focused Approve.
  *
  * `Always allow` sends `approval_scope: "entire_tool"`, which the daemon
  * caches for the rest of the session (GAP-01, closed). The caller

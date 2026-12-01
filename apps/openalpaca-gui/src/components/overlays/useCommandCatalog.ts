@@ -9,9 +9,14 @@
  * `pendingConfirmation` defaults to the chat lane's published confirmation.
  * Passing it explicitly overrides that — the palette's tests do, and so could a
  * host that owns the confirmation itself.
+ *
+ * The `Approve` row is drawn for one request and checks, when it runs, that
+ * this request is still the one pending — the published one, or the latest
+ * override — before it does anything (N-GUI-3). A row kept from an earlier
+ * render is inert: nothing is dispatched and the palette stays open.
  */
 
-import { useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { useTasks } from "@/hooks/useTasks";
 import { useConfirmationStore } from "@/stores/confirmation";
@@ -26,6 +31,8 @@ export interface PendingConfirmation {
   hidden: number;
   /** How many prompts are pending: the row answers the oldest. */
   count: number;
+  /** The request the row is drawn for, checked again before it approves. */
+  requestId: string;
   onApprove: () => void;
 }
 
@@ -55,12 +62,31 @@ export function useCommandCatalog(
             toolName: published.toolName,
             hidden: published.hidden,
             count: published.count,
+            requestId: published.requestId,
             onApprove: published.approve,
           };
+
+  // The latest override, written after each commit (never during render), so
+  // a row kept from an earlier render is checked against it.
+  const overridden = pendingConfirmation !== undefined;
+  const overrideRequestId = pendingConfirmation?.requestId ?? null;
+  const latestOverride = useRef({ overridden, requestId: overrideRequestId });
+  useLayoutEffect(() => {
+    latestOverride.current = { overridden, requestId: overrideRequestId };
+  }, [overridden, overrideRequestId]);
+
+  /** The request pending now: the latest override's, else the published one. */
+  const currentRequestId = useCallback((): string | null => {
+    const latest = latestOverride.current;
+    return latest.overridden
+      ? latest.requestId
+      : (useConfirmationStore.getState().pending?.requestId ?? null);
+  }, []);
 
   const toolName = confirmation?.toolName;
   const hidden = confirmation?.hidden ?? 0;
   const count = confirmation?.count ?? 1;
+  const requestId = confirmation?.requestId;
   const onApprove = confirmation?.onApprove;
 
   return useMemo(
@@ -71,13 +97,19 @@ export function useCommandCatalog(
             ? null
             : { id: activeRunId, title: activeRunTitle },
         pendingConfirmation:
-          toolName === undefined || onApprove === undefined
+          toolName === undefined ||
+          requestId === undefined ||
+          onApprove === undefined
             ? null
             : {
                 toolName,
                 hidden,
                 count,
+                requestId,
                 approve: () => {
+                  // Verified before dispatch: a request no longer pending
+                  // is never approved, and nothing else is either.
+                  if (currentRequestId() !== requestId) return;
                   setPaletteOpen(false);
                   onApprove();
                 },
@@ -116,8 +148,10 @@ export function useCommandCatalog(
       activeRunId,
       activeRunTitle,
       count,
+      currentRequestId,
       hidden,
       onApprove,
+      requestId,
       setPaletteOpen,
       setSettingsSection,
       setSteerTarget,

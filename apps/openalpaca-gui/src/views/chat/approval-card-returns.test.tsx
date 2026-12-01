@@ -38,6 +38,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -252,12 +253,14 @@ function installEventBus() {
 
 /* ── the window ──────────────────────────────────────────────────────────── */
 
-/** `AppFrame`'s key ladder: Enter and Escape answer the published prompt. */
+/**
+ * `AppFrame`'s key ladder: Escape denies the published prompt. No window
+ * binding answers Enter: it approves only from a focused Approve (N-GUI-3).
+ */
 function KeyLadder() {
   const pending = useConfirmationStore((s) => s.pending);
   useGlobalKeys({
     blocked: pending !== null,
-    onApprove: pending?.approve,
     onDeny: pending?.deny,
   });
   return null;
@@ -1200,11 +1203,14 @@ describe("an answered approval card does not come back (G1, Round G)", () => {
   });
 
   /**
-   * The buttons are disabled while an answer is in flight; the window's key
-   * ladder reaches the answer too, and two Enters posted it twice — the
-   * second drawing the daemon's 404.
+   * The buttons are disabled while an answer is in flight, and two Enters
+   * once posted it twice — the second drawing the daemon's 404. Enter now
+   * answers only from a focused Approve (N-GUI-3): the later Enters meet a
+   * disabled Approve, whose click React drops, so this test no longer reaches
+   * the hook's own gate; the next test does.
    */
   it("Enter twice while the answer is in flight posts it once", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     openWindow();
     await delegateARun();
     await act(async () => {
@@ -1213,18 +1219,15 @@ describe("an answered approval card does not come back (G1, Round G)", () => {
     expect(
       await screen.findByText(eyebrow("artifact_write")),
     ).toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
 
     let release: () => void = () => undefined;
     answersHeld = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "Enter" });
-      fireEvent.keyDown(window, { key: "Enter" });
-    });
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "Enter" });
-    });
+    await user.keyboard("{Enter}{Enter}");
+    await user.keyboard("{Enter}");
     await act(async () => {
       release();
     });
@@ -1235,6 +1238,46 @@ describe("an answered approval card does not come back (G1, Round G)", () => {
     expect(cards("artifact_write")).toHaveLength(0);
     expect(screen.queryByText("Not waiting")).toBeNull();
     expect(screen.getByText("Approved")).toBeInTheDocument();
+  });
+
+  /**
+   * The hook's own gate (G1, Round G), reached without a commit between the
+   * presses: two clicks on Approve in one `act`, then the window's Escape,
+   * whose deny goes straight to the hook, while the first answer is held.
+   */
+  it("answers once when a second answer lands while the first is in flight", async () => {
+    openWindow();
+    await delegateARun();
+    await act(async () => {
+      raise("req-twice", "artifact_write");
+    });
+    expect(
+      await screen.findByText(eyebrow("artifact_write")),
+    ).toBeInTheDocument();
+
+    let release: () => void = () => undefined;
+    answersHeld = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    act(() => {
+      const approveButton = screen.getByRole("button", { name: /Approve/ });
+      fireEvent.click(approveButton);
+      fireEvent.click(approveButton);
+    });
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    await act(async () => {
+      release();
+    });
+    await settle();
+
+    expect(answersTo("req-twice")).toHaveLength(1);
+    expect(answersTo("req-twice")[0]?.status).toBe(200);
+    expect(answersTo("req-twice")[0]?.body).toEqual({ approved: true });
+    expect(cards("artifact_write")).toHaveLength(0);
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.queryByText("Not waiting")).toBeNull();
   });
 
   /**

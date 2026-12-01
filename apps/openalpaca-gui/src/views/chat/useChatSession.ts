@@ -119,7 +119,7 @@ import { useComposerAttachments } from "./useComposerAttachments";
  * One rule for both ways a prompt reaches this view — the live
  * `tool_confirmation_requested` frame and the `GET /v1/chat/confirmations`
  * snapshot S9 added — because accepting one is what blocks this composer and
- * arms Enter-approve, and answering a foreign run's prompt from here (with
+ * its approval box, and answering a foreign run's prompt from here (with
  * `Always allow`, worse) is exactly what the lane filter exists to prevent.
  *
  * Three things make a prompt this window's, in the order they are trusted: it
@@ -323,6 +323,13 @@ export interface ChatSession {
   pendingPerCall: boolean;
   /** The run holding that confirmation — `null` when it cannot be resolved. */
   blockedRunId: string | null;
+  /**
+   * The request the composer's approval box answers — the oldest pending,
+   * the one `pendingToolName` names — or `null` when nothing is pending. The
+   * box is keyed by it, and the palette's `Approve` row is bound to it
+   * (N-GUI-3).
+   */
+  pendingRequestId: string | null;
   answering: boolean;
   approve: () => void;
   deny: () => void;
@@ -440,7 +447,7 @@ export function useChatSession(): ChatSession {
    *
    * `/v1/events` forwards every frame to every client, so a confirmation from
    * a scheduled skill, a connector or a wake turn used to block this composer
-   * and arm Enter-approve — and an `entire_tool` answer from here would widen
+   * and its approval box — and an `entire_tool` answer from here would widen
    * that foreign run for the rest of its session. Three things make a frame
    * this view's, in the order they are trusted: it is this stream's own
    * (`stream_id`), it belongs to a run this lane started (`task_id`), or its
@@ -1384,8 +1391,9 @@ export function useChatSession(): ChatSession {
   const respond = stream.respond.mutate;
   /**
    * An answer is in flight (G1, Round G). The buttons are disabled on
-   * `answering`, but Enter and Escape reach `approve`/`deny` from the window's
-   * key ladder, and a second keypress can land before the re-render that
+   * `answering`, but Escape reaches `deny` from the window's key ladder, Enter
+   * reaches `approve` through the focused Approve, whose `disabled` may lag a
+   * commit, and a second keypress can land before the re-render that
    * would carry `answering` there — so the gate is here, set synchronously,
    * on the one path every surface goes through. Two Enters used to post the
    * same answer twice and draw the daemon's 404 for the second.
@@ -1517,6 +1525,7 @@ export function useChatSession(): ChatSession {
     pendingCount: confirmations.length,
     pendingPerCall: firstConfirmation?.perCall ?? false,
     blockedRunId,
+    pendingRequestId: firstConfirmation?.requestId ?? null,
     answering: stream.respond.isPending,
     approve,
     deny,
