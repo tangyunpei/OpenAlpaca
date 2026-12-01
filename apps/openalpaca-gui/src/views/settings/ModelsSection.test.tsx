@@ -780,3 +780,39 @@ describe("a provider's stored keys", () => {
     expect(screen.getByText("no key needed · round_robin")).toBeInTheDocument();
   });
 });
+
+/**
+ * The inline "not loaded" note is the toggle's answer and nothing else's, so a
+ * later answer for the same provider replaces it: one with no warning takes the
+ * note away.
+ */
+describe("the provider switch's not-loaded note", () => {
+  it("goes when a later answer for the provider carries no warning", async () => {
+    state.providers = { anthropic: provider(false) };
+    state.result = {
+      id: "anthropic",
+      enabled: true,
+      loaded: false,
+      discovered_models: 0,
+      discovery_error: null,
+      warning: "No keys for Anthropic, cannot register provider",
+    };
+    const user = userEvent.setup();
+    render(<ModelsSection />);
+    const toggle = screen.getByRole("switch", { name: "Enable anthropic" });
+
+    await user.click(toggle);
+    expect(screen.getByText(/on, but not loaded/i)).toBeInTheDocument();
+
+    state.result = {
+      id: "anthropic",
+      enabled: false,
+      loaded: false,
+      discovered_models: 0,
+      discovery_error: null,
+      warning: null,
+    };
+    await user.click(toggle);
+    expect(screen.queryByText(/on, but not loaded/i)).toBeNull();
+  });
+});

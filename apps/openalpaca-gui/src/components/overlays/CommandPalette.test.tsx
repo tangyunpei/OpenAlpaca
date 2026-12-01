@@ -309,3 +309,76 @@ describe("CommandPalette (§3.33)", () => {
     });
   });
 });
+
+/**
+ * The highlight when the rows change under it. The Approve row comes and goes
+ * with the pending confirmation (it sits above the Go rows), so a highlight on
+ * the last row has to move onto the new last row when the list shrinks, stay
+ * there when it grows back, and Enter must run the row it is on.
+ */
+describe("CommandPalette — the highlight across a changing list", () => {
+  const PENDING = {
+    toolName: "shell_execute",
+    hidden: 0,
+    count: 1,
+    onApprove: vi.fn(),
+  };
+
+  /** The indices of the options marked selected. */
+  function selectedRows(): number[] {
+    return screen
+      .getAllByRole("option")
+      .flatMap((option, index) =>
+        option.getAttribute("aria-selected") === "true" ? [index] : [],
+      );
+  }
+
+  it("keeps the highlight on a real row as the Approve row leaves and returns", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={PENDING} />,
+    );
+    const rows = screen.getAllByRole("option").length;
+
+    await user.keyboard("{End}");
+    expect(selectedRows()).toEqual([rows - 1]);
+
+    // The card is answered elsewhere: one row fewer, and the last command is
+    // still the one highlighted.
+    rerender(<CommandPalette />);
+    expect(screen.getAllByRole("option")).toHaveLength(rows - 1);
+    expect(selectedRows()).toEqual([rows - 2]);
+
+    // A new card: the row is back above, and the highlight stays where it
+    // was put rather than jumping back to the old last row.
+    rerender(<CommandPalette pendingConfirmation={PENDING} />);
+    expect(screen.getAllByRole("option")).toHaveLength(rows);
+    expect(selectedRows()).toEqual([rows - 2]);
+
+    await user.keyboard("{ArrowDown}");
+    expect(selectedRows()).toEqual([rows - 1]);
+  });
+
+  it("runs the row the highlight moved onto when the list shrank", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />,
+    );
+
+    await user.keyboard("{End}");
+    rerender(<CommandPalette />);
+    // The new last row, found by its label, is the one highlighted.
+    const options = screen.getAllByRole("option");
+    const last = options[options.length - 1];
+    expect(last).toHaveAccessibleName(/Settings — tools & extensions/);
+    expect(last).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+
+    const state = useUiStore.getState();
+    expect(state.view).toBe("settings");
+    expect(state.settingsSectionId).toBe("tools");
+    expect(state.paletteOpen).toBe(false);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+});

@@ -157,10 +157,11 @@ export function OutputSection({
   onOpen,
   note = null,
   projectFiles = [],
-  projectTotal = projectFiles.length,
+  projectTotal,
   projectNote = null,
 }: OutputSectionProps) {
-  const more = projectTotal - projectFiles.length;
+  const total = projectTotal ?? projectFiles.length;
+  const more = total - projectFiles.length;
   const showProject =
     projectFiles.length > 0 || (projectNote !== null && projectNote !== "");
 
@@ -188,7 +189,7 @@ export function OutputSection({
           title={PROJECT_FILES_TITLE}
           action={
             <span className="font-mono text-xs text-muted-fg">
-              {`${projectTotal} file${projectTotal === 1 ? "" : "s"}`}
+              {`${total} file${total === 1 ? "" : "s"}`}
             </span>
           }
         >

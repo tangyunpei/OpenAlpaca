@@ -22,7 +22,13 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+} from "react";
 
 import {
   getChatHistory,
@@ -217,11 +223,11 @@ export function useChatStream(
 
   // The WS subscription is opened once and never re-subscribes, so both of the
   // things its filter needs — the caller's predicate and this stream's own id —
-  // are read through refs refreshed on every render.
-  const acceptsRef = useRef(options.accepts);
-  acceptsRef.current = options.accepts;
-  const streamIdRef = useRef(state.streamId);
-  streamIdRef.current = state.streamId;
+  // are read through an effect event, as the latest committed render has them.
+  const accepted = useEffectEvent(
+    (event: ToolConfirmationEvent): boolean =>
+      options.accepts === undefined || options.accepts(event, state.streamId),
+  );
 
   useEffect(
     () => () => {
@@ -249,9 +255,7 @@ export function useChatStream(
           return;
         }
         if (event.type !== "tool_confirmation_requested") return;
-        const accepts = acceptsRef.current;
-        if (accepts !== undefined && !accepts(event, streamIdRef.current))
-          return;
+        if (!accepted(event)) return;
         dispatch({
           type: "confirmation",
           request: {

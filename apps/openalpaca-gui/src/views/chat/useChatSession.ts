@@ -47,7 +47,14 @@
  *     agent's run.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   ASSISTANT_NAME,
@@ -83,7 +90,7 @@ import { escapeHiddenLine } from "@/lib/hidden-chars";
 import { followupErrorMessage, type FollowupRecord } from "@/lib/api/followups";
 import { sessionErrorMessage } from "@/lib/api/sessions";
 import { steerErrorMessage, steerTask } from "@/lib/api/tasks";
-import type { ApprovalScope } from "@/lib/api/types";
+import type { ApprovalScope, PendingConfirmation } from "@/lib/api/types";
 import type { ContinuedFrom } from "@/lib/chat-stream";
 import { isConfirmationOver } from "@/lib/confirmations-over";
 import { ApiError } from "@/lib/http";
@@ -405,21 +412,6 @@ export function useChatSession(): ChatSession {
       ? historyTail
       : historyProbe;
 
-  /**
-   * The lane's confirmations, and nobody else's.
-   *
-   * `/v1/events` forwards every frame to every client, so a confirmation from
-   * a scheduled skill, a connector or a wake turn used to block this composer
-   * and arm Enter-approve — and an `entire_tool` answer from here would widen
-   * that foreign run for the rest of its session. Three things make a frame
-   * this view's, in the order they are trusted: it is this stream's own
-   * (`stream_id`), it belongs to a run this lane started (`task_id`), or its
-   * lane is this one. A `lane_key: null` frame is **kept**: `SandboxPolicy`
-   * carries a lane only on the main-loop policy, so every confirmation raised
-   * inside a workflow — this lane's own included — arrives with none, and
-   * dropping those would leave the GUI's background runs unanswerable.
-   */
-  const laneKeyRef = useRef<string | null>(null);
   /** Runs this client started, so a `task_status` frame can be reported. */
   const started = useRef(new Map<string, StartedRun>());
   /** `agent_id → { name, current_task_id }` — the only run mapping on the wire. */
@@ -443,11 +435,29 @@ export function useChatSession(): ChatSession {
    */
   const toolRuns = useRef<ToolRun[]>([]);
 
+  /**
+   * The lane's confirmations, and nobody else's.
+   *
+   * `/v1/events` forwards every frame to every client, so a confirmation from
+   * a scheduled skill, a connector or a wake turn used to block this composer
+   * and arm Enter-approve — and an `entire_tool` answer from here would widen
+   * that foreign run for the rest of its session. Three things make a frame
+   * this view's, in the order they are trusted: it is this stream's own
+   * (`stream_id`), it belongs to a run this lane started (`task_id`), or its
+   * lane is this one. A `lane_key: null` frame is **kept**: `SandboxPolicy`
+   * carries a lane only on the main-loop policy, so every confirmation raised
+   * inside a workflow — this lane's own included — arrives with none, and
+   * dropping those would leave the GUI's background runs unanswerable.
+   *
+   * `accepts` is called only from the socket listener `useChatStream`'s effect
+   * registers, never while rendering, so it reads `laneKey` (declared below)
+   * as the latest committed render has it.
+   */
   const stream = useChatStream({
     accepts: (event, streamId) =>
       confirmationBelongsHere(event, {
         streamId,
-        laneKey: laneKeyRef.current,
+        laneKey,
         startedHere: (taskId) => started.current.has(taskId),
       }),
   });
@@ -455,7 +465,6 @@ export function useChatSession(): ChatSession {
 
   /** The lane this session is on — `null` until its first turn has a key. */
   const laneKey = history.data?.lane_key ?? stream.state.laneKey;
-  laneKeyRef.current = laneKey;
 
   /** A frame from another lane is another lane's business. */
   const foreignLane = (frameLane: string | null): boolean =>
@@ -718,14 +727,33 @@ export function useChatSession(): ChatSession {
   // the data is still the pre-mount list.
   const pendingRows =
     snapshotAtMs >= mountedAtMs ? pendingConfirmations.data : undefined;
+  /** For `answer`, a handler: the effects below read through effect events. */
   const confirmationMetaRef = useRef(confirmationMeta);
   confirmationMetaRef.current = confirmationMeta;
   const adoptConfirmation = stream.adoptConfirmation;
   /** The cards on screen right now, for the handlers that retire them. */
   const shownConfirmations = stream.state.pendingConfirmations;
-  const shownConfirmationsRef = useRef(shownConfirmations);
-  shownConfirmationsRef.current = shownConfirmations;
   const dismissConfirmation = stream.dismissConfirmation;
+  /*
+   * What the two settling effects below read as the latest committed render
+   * has it, without listing it: they run at the moments their own deps name,
+   * as they always have.
+   */
+  const cardsOnScreen = useEffectEvent(() => shownConfirmations);
+  const metaFor = useEffectEvent(
+    (requestId: string): ConfirmationMeta | undefined =>
+      confirmationMeta[requestId],
+  );
+  const seedsHere = useEffectEvent(
+    (row: PendingConfirmation): boolean =>
+      confirmationMeta[row.request_id] === undefined &&
+      !isConfirmationOver(row.request_id) &&
+      confirmationBelongsHere(row, {
+        streamId: null,
+        laneKey,
+        startedHere: (taskId) => started.current.has(taskId),
+      }),
+  );
 
   /**
    * When this hook first *saw* each card, on its own clock (R2).
@@ -754,16 +782,7 @@ export function useChatSession(): ChatSession {
 
   useEffect(() => {
     if (pendingRows === undefined) return;
-    const fresh = pendingRows.filter(
-      (row) =>
-        confirmationMetaRef.current[row.request_id] === undefined &&
-        !isConfirmationOver(row.request_id) &&
-        confirmationBelongsHere(row, {
-          streamId: null,
-          laneKey: laneKeyRef.current,
-          startedHere: (taskId) => started.current.has(taskId),
-        }),
-    );
+    const fresh = pendingRows.filter((row) => seedsHere(row));
 
     // The other direction, and the one that unpauses the composer (T1): a
     // card whose id is no longer in the snapshot is one nobody can answer any
@@ -771,7 +790,7 @@ export function useChatSession(): ChatSession {
     // never rest on a single signal — a dropped frame, a socket that was down,
     // or an answer given from the CLI all land here instead.
     const stillPending = new Set(pendingRows.map((row) => row.request_id));
-    for (const card of shownConfirmationsRef.current) {
+    for (const card of cardsOnScreen()) {
       if (stillPending.has(card.request_id)) continue;
       // A prompt raised while this GET was in flight is legitimately missing
       // from its answer; only an absence older than the round trip is
@@ -834,7 +853,7 @@ export function useChatSession(): ChatSession {
    */
   useServerEvent(CONFIRM_RESOLVED_EVENTS, (event) => {
     if (event.type !== "tool_confirmation_resolved") return;
-    const shown = shownConfirmationsRef.current.find(
+    const shown = shownConfirmations.find(
       (card) => card.request_id === event.request_id,
     );
     // Not ours: the socket carries every lane's frames, and dismissing a card
@@ -888,13 +907,17 @@ export function useChatSession(): ChatSession {
   /**
    * Design 11 §5: each answered turn says what it continued from — the
    * previous conversation for a new conversation's first turns, `null`
-   * after — and the chat view's line follows the latest.
+   * after — and the chat view's line follows the latest. Adjusted while
+   * rendering: a new `done` sets it, and it stays through the next turn until
+   * that turn's `done` (or the conversation's switch) replaces it.
    */
   const doneResult = stream.state.phase === "done" ? stream.state.result : null;
-  useEffect(() => {
-    if (doneResult === null) return;
-    setContinuedFrom(doneResult.continued_from ?? null);
-  }, [doneResult]);
+  const [seenDone, setSeenDone] = useState(doneResult);
+  if (doneResult !== seenDone) {
+    setSeenDone(doneResult);
+    if (doneResult !== null)
+      setContinuedFrom(doneResult.continued_from ?? null);
+  }
 
   const replacedBy =
     persistedLiveTurn(stream.state, history.data?.messages ?? [])?.id ?? null;
@@ -912,9 +935,9 @@ export function useChatSession(): ChatSession {
 
   useEffect(() => {
     if (!daemonEndedTurn || streamId === null) return;
-    for (const card of shownConfirmationsRef.current) {
+    for (const card of cardsOnScreen()) {
       if ((card.stream_id ?? null) !== streamId) continue;
-      const meta = confirmationMetaRef.current[card.request_id];
+      const meta = metaFor(card.request_id);
       if (meta !== undefined && meta.taskId !== null) continue;
       dismissConfirmation(card.request_id);
     }
@@ -1331,10 +1354,11 @@ export function useChatSession(): ChatSession {
     [laneKey, cancelPending, cancelFollowupMutation, showToast],
   );
 
-  // The mutation object is a fresh identity every render; holding it in a ref
-  // keeps `approve`/`deny` stable, which is what the window key binding wants.
-  const respondRef = useRef(stream.respond);
-  respondRef.current = stream.respond;
+  // The mutation object is a fresh identity every render, but its `mutate` is
+  // one function for the life of the hook (TanStack Query's own
+  // `useCallback`), so `approve`/`deny` stay stable on it — which is what the
+  // window key binding wants.
+  const respond = stream.respond.mutate;
   /**
    * An answer is in flight (G1, Round G). The buttons are disabled on
    * `answering`, but Enter and Escape reach `approve`/`deny` from the window's
@@ -1366,7 +1390,7 @@ export function useChatSession(): ChatSession {
         taskId: meta?.taskId ?? null,
       };
 
-      respondRef.current.mutate(
+      respond(
         {
           requestId: target.requestId,
           approved: resolution === "approved",
@@ -1419,7 +1443,7 @@ export function useChatSession(): ChatSession {
         },
       );
     },
-    [firstConfirmation, showToast, addResolution],
+    [firstConfirmation, respond, showToast, addResolution],
   );
 
   const approve = useCallback(() => answer("approved"), [answer]);

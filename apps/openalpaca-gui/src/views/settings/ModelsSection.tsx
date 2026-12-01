@@ -130,7 +130,9 @@ export function ModelsSection() {
       {
         onSuccess: (row) => {
           setNotLoaded((current) => {
-            const { [row.id]: _dropped, ...rest } = current;
+            const rest = Object.fromEntries(
+              Object.entries(current).filter(([id]) => id !== row.id),
+            );
             return row.loaded || row.warning === null
               ? rest
               : { ...rest, [row.id]: row.warning };

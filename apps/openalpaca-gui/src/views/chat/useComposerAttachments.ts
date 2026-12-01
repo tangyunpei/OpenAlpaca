@@ -15,7 +15,7 @@
  *     that just queued an update would let the 11th file through.
  */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import {
   MAX_ATTACHMENTS,
@@ -73,8 +73,15 @@ export function useComposerAttachments(
 
   /** How many chips exist right now — updated synchronously by every mutator. */
   const count = useRef(0);
+  /**
+   * The project `add` uploads into. Written in a layout effect, inside the
+   * commit, so a pick that follows a render reads the path that render
+   * committed.
+   */
   const workspace = useRef(workspacePath);
-  workspace.current = workspacePath;
+  useLayoutEffect(() => {
+    workspace.current = workspacePath;
+  }, [workspacePath]);
 
   const add = useCallback((files: readonly File[]) => {
     const picked = Array.from(files);

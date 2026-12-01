@@ -39,7 +39,7 @@ export interface RecentlyLearnedProps {
    * Titles of the notes the rows replaced, by id; a row whose replaced note
    * is not in it yet says plainly that it was learned.
    */
-  replacedTitles?: ReadonlyMap<string, string>;
+  replacedTitles?: Readonly<Record<string, string>>;
   /** `replaced` is the title of the note the undo brings back, if any. */
   onUndo: (item: MemoryListItem, replaced: string | null) => void;
   onOpen: (id: string) => void;
@@ -48,7 +48,7 @@ export interface RecentlyLearnedProps {
 export function RecentlyLearned({
   items,
   pendingId,
-  replacedTitles = new Map(),
+  replacedTitles = {},
   onUndo,
   onOpen,
 }: RecentlyLearnedProps) {
@@ -64,7 +64,9 @@ export function RecentlyLearned({
           const replaced =
             replacedId === undefined
               ? null
-              : (replacedTitles.get(replacedId) ?? null);
+              : Object.hasOwn(replacedTitles, replacedId)
+                ? (replacedTitles[replacedId] ?? null)
+                : null;
           const title = escapeHiddenLine(item.title);
           const was = replaced === null ? null : escapeHiddenLine(replaced);
           const notice = hiddenNotice(title.hidden + (was?.hidden ?? 0));

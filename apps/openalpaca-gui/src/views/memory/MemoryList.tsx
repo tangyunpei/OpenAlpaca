@@ -81,7 +81,7 @@ export interface MemoryListProps {
   /** Recently learned in this scope; `[]` hides the section. */
   learned: readonly MemoryListItem[];
   /** Titles of the notes the learned rows replaced, by id. */
-  replacedTitles?: ReadonlyMap<string, string>;
+  replacedTitles?: Readonly<Record<string, string>>;
   undoPendingId: string | null;
   onUndo: (item: MemoryListItem, replaced: string | null) => void;
   selectedId: string | null;

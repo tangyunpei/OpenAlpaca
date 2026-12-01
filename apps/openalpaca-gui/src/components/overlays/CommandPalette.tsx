@@ -90,12 +90,16 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
     return [...matched, ...finds];
   }, [commands, query, needle, artifacts.data, openArtifact, setPaletteOpen]);
 
-  // A shrinking result set must never leave the cursor past the end.
-  useEffect(() => {
-    setActiveIndex((index) =>
-      results.length === 0 ? 0 : Math.min(index, results.length - 1),
+  // A shrinking result set must never leave the cursor past the end. Adjusted
+  // while rendering, so the clamped index is stored — the keys move on from
+  // it — and in place in the same render as the shrink.
+  const [shownLength, setShownLength] = useState(results.length);
+  if (results.length !== shownLength) {
+    setShownLength(results.length);
+    setActiveIndex(
+      results.length === 0 ? 0 : Math.min(activeIndex, results.length - 1),
     );
-  }, [results.length]);
+  }
 
   useEffect(() => {
     inputRef.current?.focus();

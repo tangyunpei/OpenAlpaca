@@ -10,11 +10,21 @@
 import { useQueries } from "@tanstack/react-query";
 
 import { MemoryUsedNote } from "@/components/chat";
-import { getMemory } from "@/lib/api/memories";
+import { getMemory, type MemoryNote } from "@/lib/api/memories";
 import type { MemoryUsedRef } from "@/lib/chat-stream";
 import { qk } from "@/lib/query-keys";
 import { useProjectStore } from "@/stores/project";
 import { useUiStore } from "@/stores/ui";
+
+/**
+ * Each read's title, in the order of `items`. Module-level, so TanStack Query
+ * keeps its identity and re-runs it only when a result changes.
+ */
+function titlesInOrder(
+  results: readonly { data?: MemoryNote }[],
+): (string | null)[] {
+  return results.map((result) => result.data?.title ?? null);
+}
 
 export function TranscriptMemoryUsed({
   items,
@@ -23,19 +33,20 @@ export function TranscriptMemoryUsed({
 }) {
   const projectPath = useProjectStore((s) => s.path);
   const openMemory = useUiStore((s) => s.openMemory);
-  const notes = useQueries({
+  const titles = useQueries({
     queries: items.map((item) => ({
       queryKey: qk.memory.detail(item.id, projectPath),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         getMemory(item.id, projectPath, {}, signal),
     })),
+    combine: titlesInOrder,
   });
 
   return (
     <MemoryUsedNote
       items={items.map((item, index) => ({
         id: item.id,
-        title: notes[index]?.data?.title ?? null,
+        title: titles[index] ?? null,
         reason: item.reason,
       }))}
       onOpen={openMemory}

@@ -5035,3 +5035,215 @@ describe("ChatView — a file written into the project (storage design §13)", (
     expect(screen.getByRole("button", { name: "Open" })).toBeInTheDocument();
   });
 });
+
+/**
+ * What the chat hooks read from the render that is on screen: the lane the
+ * socket filter compares against, the stream a turn's own prompt names, the
+ * record that keeps a retired card retired, the run that keeps a workflow's
+ * card past its turn, and the continued-from line through the next turn. Each
+ * is read by a listener or an effect, so a stale read would not show until the
+ * moment these drive.
+ */
+describe("ChatView — reads from the latest render", () => {
+  /** A prompt as the socket carries it; overrides name the case. */
+  function prompt(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      type: "tool_confirmation_requested",
+      request_id: "req-1",
+      agent_id: "lead_agent",
+      tool_name: "file_write",
+      tool_arguments: { path: "notes.md" },
+      stream_id: null,
+      lane_key: null,
+      task_id: null,
+      ...overrides,
+    };
+  }
+
+  /** The same prompt as `GET /v1/chat/confirmations` lists it. */
+  function snapshotRow(overrides: Record<string, unknown>) {
+    return {
+      request_id: "req-1",
+      tool_name: "file_write",
+      tool_arguments: { path: "notes.md" },
+      task_id: null,
+      agent_id: "lead_agent",
+      lane_key: null,
+      raised_at: "2026-09-18T17:10:05+00:00",
+      ...overrides,
+    };
+  }
+
+  it("cards this lane's own prompt once the lane is known", async () => {
+    historyReply = () =>
+      json({
+        messages: [
+          {
+            id: 1,
+            lane_key: "user:gui",
+            role: "user",
+            content: "earlier turn",
+            created_at: "2026-09-05T13:00:00Z",
+            artifacts: [],
+            task_id: null,
+          },
+        ],
+        total: 1,
+        lane_key: "user:gui",
+        session_id: "sess-1",
+      });
+    renderChat();
+    await screen.findByText("earlier turn");
+
+    // Neither this window's stream nor a run it started: only the lane says
+    // it is this conversation's.
+    await act(async () => {
+      emitServerEvent(
+        prompt({ request_id: "req-own-lane", lane_key: "user:gui" }),
+      );
+    });
+
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+    expect(useConfirmationStore.getState().pending).not.toBeNull();
+  });
+
+  it("cards this turn's own prompt by its stream, whatever lane it names", async () => {
+    renderChat();
+    const source = await sendMessage("write the notes");
+    expect(source.url).toContain("stream-1");
+
+    // The stream is the only thing that makes it this window's: the frame
+    // names another lane, no run this window started, and the stream is open.
+    await act(async () => {
+      emitServerEvent(
+        prompt({
+          request_id: "req-own-stream",
+          stream_id: "stream-1",
+          lane_key: "user:elsewhere",
+        }),
+      );
+    });
+
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+  });
+
+  it("does not bring back a retired card once the next snapshot has landed", async () => {
+    pendingConfirmationRows = [snapshotRow({ task_id: "run-1" })];
+    const client = renderChat();
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+
+    // The run moved past it: retired as an inference, not as the daemon's
+    // word, so only this view's own record keeps it from the next snapshot.
+    await act(async () => {
+      emitServerEvent({
+        type: "task_status",
+        task_id: "run-1",
+        title: "Notes",
+        status: "completed",
+        progress_current: null,
+        progress_total: null,
+        result_summary: "done",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(eyebrow("file_write"))).toBeNull(),
+    );
+
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await settleSnapshot();
+    await settleSnapshot();
+    expect(screen.queryByText(eyebrow("file_write"))).toBeNull();
+  });
+
+  it("leaves a workflow's card raised on this turn's stream up when the turn ends", async () => {
+    renderChat();
+    const source = await sendMessage("start the notes run");
+
+    pendingConfirmationRows = [
+      snapshotRow({ request_id: "req-run", task_id: "run-1" }),
+    ];
+    await act(async () => {
+      emitServerEvent(
+        prompt({
+          request_id: "req-run",
+          stream_id: "stream-1",
+          task_id: "run-1",
+        }),
+      );
+    });
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+
+    // The turn ends; the card belongs to the run, which is still waiting.
+    await act(async () => {
+      source.emit("done", {
+        content: "Started the notes run.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 10,
+        tokens_out: 5,
+        duration_ms: 100,
+      });
+    });
+    expect(
+      await screen.findByText("Started the notes run."),
+    ).toBeInTheDocument();
+    await settleSnapshot();
+
+    expect(screen.getByText(eyebrow("file_write"))).toBeInTheDocument();
+  });
+
+  it("keeps what a turn continued from through the next turn, until its answer", async () => {
+    sessionRows = [
+      sessionRow({ id: "sess-live" }),
+      sessionRow({
+        id: "sess-prev",
+        status: "archived",
+        ended_at: "2026-09-28 11:00:00",
+      }),
+    ];
+    renderChat();
+    const first = await sendMessage("where were we?");
+    await act(async () => {
+      first.emit("done", {
+        content: "We were comparing hotels.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 10,
+        tokens_out: 5,
+        duration_ms: 100,
+        working_state_updated: false,
+        continued_from: { session_id: "sess-prev", topic: "Lisbon trip" },
+      });
+    });
+    const line = "Continuing from: Lisbon trip (ended 28 Sep)";
+    expect(await screen.findByText(line)).toBeInTheDocument();
+
+    chatSendReply = () => json({ stream_id: "stream-2", lane_key: "user:gui" });
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: "and the hotels?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
+    const second = FakeEventSource.instances[1];
+    if (second === undefined) throw new Error("no second stream opened");
+
+    // The second turn is streaming: the line is still the first answer's.
+    expect(screen.getByText(line)).toBeInTheDocument();
+
+    await act(async () => {
+      second.emit("done", {
+        content: "The one by the river.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 4,
+        tokens_out: 3,
+        duration_ms: 50,
+        working_state_updated: false,
+        continued_from: null,
+      });
+    });
+    expect(
+      await screen.findByText("The one by the river."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(line)).toBeNull();
+  });
+});
