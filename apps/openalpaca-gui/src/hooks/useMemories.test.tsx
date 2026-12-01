@@ -11,8 +11,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getMemory } from "@/lib/api/memories";
+import { qk } from "@/lib/query-keys";
 
-import { useMemoryRevision } from "./useMemories";
+import { useMemoryNote, useMemoryRevision, useNoteTitles } from "./useMemories";
 
 vi.mock("@/lib/api/memories", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/memories")>()),
@@ -65,5 +66,59 @@ describe("useMemoryRevision", () => {
       null,
       { revision: "r-1" },
     ]);
+  });
+});
+
+/**
+ * A note's detail is one cache entry per note and project: the detail and the
+ * titles of a replacement row share it, and another project is another read.
+ */
+describe("a note's detail read", () => {
+  it("is read once for each project that asks", async () => {
+    const { result } = renderHook(
+      () => [useMemoryNote("n-1", "/p1"), useMemoryNote("n-1", "/p2")],
+      { wrapper: wrapper(client()) },
+    );
+    await waitFor(() =>
+      expect(result.current.every((note) => note.isSuccess)).toBe(true),
+    );
+    expect(getMemory).toHaveBeenCalledTimes(2);
+    expect(
+      vi
+        .mocked(getMemory)
+        .mock.calls.map((call) => call.slice(0, 3))
+        .sort((a, b) => String(a[1]).localeCompare(String(b[1]))),
+    ).toEqual([
+      ["n-1", "/p1", {}],
+      ["n-1", "/p2", {}],
+    ]);
+  });
+
+  it("is shared by the detail and the titles of one project", async () => {
+    const queryClient = client();
+    const { result } = renderHook(
+      () => ({
+        note: useMemoryNote("n-1", "/p1"),
+        titles: useNoteTitles(["n-1"], "/p1"),
+      }),
+      { wrapper: wrapper(queryClient) },
+    );
+    await waitFor(() => expect(result.current.titles["n-1"]).toBe("A note"));
+    expect(result.current.note.isSuccess).toBe(true);
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(qk.memory.detail("n-1", "/p1"))).toEqual({
+      id: "n-1",
+      title: "A note",
+    });
+  });
+
+  it("is not asked for with no note chosen", async () => {
+    const { result } = renderHook(() => useMemoryNote(null, "/p1"), {
+      wrapper: wrapper(client()),
+    });
+    await act(async () => {});
+    expect(getMemory).not.toHaveBeenCalled();
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(result.current.isEnabled).toBe(false);
   });
 });

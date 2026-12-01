@@ -24,6 +24,8 @@ import {
   useSetProviderEnabled,
   useUpsertKey,
 } from "@/hooks/useSettings";
+import { refreshModels, setProviderEnabled } from "@/lib/api/settings";
+import type { LlmSettingsResponse, ModelEntry } from "@/lib/api/types";
 import { qk } from "@/lib/query-keys";
 
 vi.mock("@/lib/api/settings", () => ({
@@ -148,5 +150,85 @@ describe("a write that changes what the daemon would answer with (G2)", () => {
     expect(statusIsStale(client)).toBe(false);
     result.current.mutate({ provider: "anthropic", keyId: "k1" });
     await waitFor(() => expect(statusIsStale(client)).toBe(true));
+  });
+});
+
+/**
+ * The writes these hooks make straight into the cache land under the key the
+ * settings and models queries read, so what the window shows moves with them.
+ */
+describe("the settings cache writes", () => {
+  const SETTINGS: LlmSettingsResponse = {
+    orchestrator: { model: "qwen3:8b", fallback_models: [] },
+    providers: {
+      ollama: {
+        enabled: false,
+        key_selection_strategy: "round_robin",
+        keys: [],
+        requires_key: false,
+      },
+    },
+  };
+  const FLIPPED: LlmSettingsResponse = {
+    ...SETTINGS,
+    providers: {
+      ollama: {
+        enabled: true,
+        key_selection_strategy: "round_robin",
+        keys: [],
+        requires_key: false,
+      },
+    },
+  };
+
+  it("moves the provider switch before the daemon answers", async () => {
+    const client = seeded();
+    client.setQueryData(qk.settings.llm(), SETTINGS);
+    vi.mocked(setProviderEnabled).mockImplementationOnce(
+      () => new Promise(() => {}),
+    );
+    const { result } = renderHook(() => useSetProviderEnabled(), {
+      wrapper: wrapper(client),
+    });
+
+    result.current.mutate({ provider: "ollama", enabled: true });
+    await waitFor(() =>
+      expect(client.getQueryData(qk.settings.llm())).toEqual(FLIPPED),
+    );
+    expect(result.current.isPending).toBe(true);
+  });
+
+  it("puts the provider switch back when the daemon refuses", async () => {
+    const client = seeded();
+    client.setQueryData(qk.settings.llm(), SETTINGS);
+    vi.mocked(setProviderEnabled).mockRejectedValueOnce(new Error("refused"));
+    const { result } = renderHook(() => useSetProviderEnabled(), {
+      wrapper: wrapper(client),
+    });
+
+    result.current.mutate({ provider: "ollama", enabled: true });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryData(qk.settings.llm())).toEqual(SETTINGS);
+  });
+
+  it("puts the refreshed models list in the cache", async () => {
+    const client = seeded();
+    client.setQueryData(qk.models.list(), []);
+    const model: ModelEntry = {
+      id: "qwen3:8b",
+      provider: "ollama",
+      context_window: 40960,
+      input_price_per_million: 0,
+      output_price_per_million: 0,
+      supports_tools: true,
+    };
+    vi.mocked(refreshModels).mockResolvedValueOnce([model]);
+    const { result } = renderHook(() => useRefreshModels(), {
+      wrapper: wrapper(client),
+    });
+
+    result.current.mutate();
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(client.getQueryData(qk.models.list())).toEqual([model]);
   });
 });

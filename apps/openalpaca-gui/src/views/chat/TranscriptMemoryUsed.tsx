@@ -10,9 +10,9 @@
 import { useQueries } from "@tanstack/react-query";
 
 import { MemoryUsedNote } from "@/components/chat";
-import { getMemory, type MemoryNote } from "@/lib/api/memories";
+import { memoryDetailOptions } from "@/hooks/useMemories";
+import type { MemoryNote } from "@/lib/api/memories";
 import type { MemoryUsedRef } from "@/lib/chat-stream";
-import { qk } from "@/lib/query-keys";
 import { useProjectStore } from "@/stores/project";
 import { useUiStore } from "@/stores/ui";
 
@@ -34,11 +34,7 @@ export function TranscriptMemoryUsed({
   const projectPath = useProjectStore((s) => s.path);
   const openMemory = useUiStore((s) => s.openMemory);
   const titles = useQueries({
-    queries: items.map((item) => ({
-      queryKey: qk.memory.detail(item.id, projectPath),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        getMemory(item.id, projectPath, {}, signal),
-    })),
+    queries: items.map((item) => memoryDetailOptions(item.id, projectPath)),
     combine: titlesInOrder,
   });
 

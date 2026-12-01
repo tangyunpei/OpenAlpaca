@@ -13,6 +13,7 @@
  */
 
 import {
+  queryOptions,
   skipToken,
   useInfiniteQuery,
   useMutation,
@@ -146,18 +147,30 @@ export function useSuggestions(
   });
 }
 
-/** `GET /v1/memories/{id}` — the detail, and a chat turn's "notes used". */
-export function useMemoryNote(
+/**
+ * `GET /v1/memories/{id}` — the one definition of a note's detail read, which
+ * the detail, a replacement row's titles and a chat turn's "notes used" all
+ * share, so each note is one cache entry per project. No id, no read.
+ */
+export function memoryDetailOptions(
   id: string | null,
   workspacePath: string | null,
-): UseQueryResult<MemoryNote> {
-  return useQuery({
+) {
+  return queryOptions({
     queryKey: qk.memory.detail(id ?? "", workspacePath),
     queryFn:
       id !== null
         ? ({ signal }) => getMemory(id, workspacePath, {}, signal)
         : skipToken,
   });
+}
+
+/** `GET /v1/memories/{id}` — the detail, and a chat turn's "notes used". */
+export function useMemoryNote(
+  id: string | null,
+  workspacePath: string | null,
+): UseQueryResult<MemoryNote> {
+  return useQuery(memoryDetailOptions(id, workspacePath));
 }
 
 /**
@@ -190,11 +203,7 @@ export function useNoteTitles(
   workspacePath: string | null,
 ): Readonly<Record<string, string>> {
   return useQueries({
-    queries: ids.map((id) => ({
-      queryKey: qk.memory.detail(id, workspacePath),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        getMemory(id, workspacePath, {}, signal),
-    })),
+    queries: ids.map((id) => memoryDetailOptions(id, workspacePath)),
     combine: titlesById,
   });
 }
