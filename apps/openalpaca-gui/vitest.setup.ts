@@ -6,6 +6,15 @@ import { afterEach, beforeEach } from "vitest";
 import { fixtureHost } from "./src/lib/host/fixture";
 
 /**
+ * Tells React it runs under `act`. Testing Library sets this itself only
+ * when the test functions are globals, and Vitest provides none here.
+ */
+declare global {
+  var IS_REACT_ACT_ENVIRONMENT: boolean;
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+/**
  * The window every test renders into, unless it says otherwise (T2).
  *
  * jsdom defaults to 1024×768, which since T2 is a *narrow* window: the chat

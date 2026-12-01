@@ -300,6 +300,8 @@ A **user** row's text is the message's `content`, never `display_text`. For a tu
 bun run test
 ```
 
-Vitest with the jsdom environment. `vitest.setup.ts` loads `@testing-library/jest-dom`, sets a 1600 × 1000 window and puts FixtureHost back at its start, unanswered, before each test; jsdom's default 1024 px is a _narrow_ window here and would collapse the chat columns. A test about a narrow window sets `window.innerWidth` itself.
+Vitest with the jsdom environment. `vitest.setup.ts` loads `@testing-library/jest-dom`, tells React it runs under `act` (Vitest provides no globals here: each test file imports what it uses, such as `describe`, `it`, `expect` and `vi`, from `vitest`), sets a 1600 × 1000 window and puts FixtureHost back at its start, unanswered, before each test; jsdom's default 1024 px is a _narrow_ window here and would collapse the chat columns. A test about a narrow window sets `window.innerWidth` itself.
+
+The suite runs as two Vitest projects: `tz-forks` runs the two time-zone suites (`src/lib/time.test.ts`, `src/views/chat/transcript-model.test.ts`) in child processes, and `threads` runs every other file in worker threads. A worker thread gets its own copy of the environment, so the `TZ` those two suites set at runtime would not change its time zone.
 
 The suite covers logic, not pixel styling: the SSE and WebSocket state machines, the event → cache map, the prose parser, the attachment and confirmation rules, the routing and formatting helpers, the Escape ladder and command catalogue. View-level integration tests double only the two transports (`fetch`, `EventSource`) and the shell's discovery command, answered through FixtureHost — so request bodies are asserted on the wire rather than on a spy. The dev server's plugin has its tests beside it (`scripts/*.test.ts`).

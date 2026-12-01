@@ -2,9 +2,15 @@ import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 import { devServerHost } from "./scripts/dev-server-host.ts";
+
+// The two suites that set `TZ` (see `test.projects` below).
+const TIME_ZONE_SUITES = [
+  "src/lib/time.test.ts",
+  "src/views/chat/transcript-model.test.ts",
+];
 
 // https://vite.dev/config/ — tuned for the Tauri shell:
 //   * relative `base` so the bundle loads from the `tauri://` asset protocol
@@ -45,9 +51,29 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    globals: true,
     setupFiles: ["./vitest.setup.ts"],
     css: true,
-    include: ["src/**/*.{test,spec}.{ts,tsx}", "scripts/**/*.test.ts"],
+    // A worker thread gets its own copy of the environment, so a `TZ` written
+    // at runtime cannot change its time zone; these two suites test what
+    // happens only off UTC, so they keep child processes (forks).
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "threads",
+          pool: "threads",
+          include: ["src/**/*.{test,spec}.{ts,tsx}", "scripts/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, ...TIME_ZONE_SUITES],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "tz-forks",
+          pool: "forks",
+          include: [...TIME_ZONE_SUITES],
+        },
+      },
+    ],
   },
 });
