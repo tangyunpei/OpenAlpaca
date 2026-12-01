@@ -311,10 +311,13 @@ export default function ChatView({
                 Could not load this lane: {session.historyError.message}
               </p>
             )}
+            {/* The message's own closing period is dropped: the line ends
+                it with one. */}
             {storePhase === "failed" && (
               <p className="mb-[20px] font-mono text-2xs-plus text-faint">
-                Could not read which store the daemon serves: {storeMessage}.
-                Its saved project and pins were not loaded.
+                Could not read which store the daemon serves:{" "}
+                {storeMessage?.replace(/\.$/, "")}. Its saved project and pins
+                were not loaded.
               </p>
             )}
             {/* V9: the same line for the same reason — a snapshot that could

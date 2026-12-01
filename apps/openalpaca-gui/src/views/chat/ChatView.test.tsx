@@ -5336,6 +5336,20 @@ describe("ChatView — the served store (N-GUI-1)", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
+  it("ends the store line with one period when the read's message has its own", async () => {
+    useStoreScope.setState({
+      root: null,
+      phase: "failed",
+      message: "The daemon did not answer in time.",
+    });
+    renderChat();
+    expect(
+      await screen.findAllByText(
+        "Could not read which store the daemon serves: The daemon did not answer in time. Its saved project and pins were not loaded.",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("keeps a chat it started with no project when the store comes back, and gives the store's project to the next new chat", async () => {
     localStorage.setItem(KEY, SAVED);
     useStoreScope.setState({ root: null, phase: "failed", message: "boom" });

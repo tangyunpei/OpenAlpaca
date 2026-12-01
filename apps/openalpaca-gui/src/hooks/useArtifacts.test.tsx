@@ -306,10 +306,14 @@ describe("pins while the served store is not yet known (N-GUI-1)", () => {
         wrapper: wrapper(client()),
       });
       const asked = puts();
+      // In the last case the click takes the pin off and the daemon answers
+      // it pinned, so only the answer being written can make it pinned.
       act(() =>
         result.current.mutate({
           id: "art-9",
-          pinned: which !== "error after a replacement",
+          pinned:
+            which !== "error after a replacement" &&
+            which !== "restored before the replacement",
         }),
       );
       await waitFor(() => expect(puts()).toBe(asked + 1));
