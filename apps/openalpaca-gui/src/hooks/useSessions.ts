@@ -11,6 +11,7 @@
 
 import {
   keepPreviousData,
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -62,9 +63,10 @@ export function useSessionMessages(
 ): UseQueryResult<SessionMessagesResponse> {
   return useQuery({
     queryKey: qk.sessions.messages(sessionId ?? "", query),
-    queryFn: ({ signal }) =>
-      getSessionMessages(sessionId as string, query, signal),
-    enabled: sessionId !== null,
+    queryFn:
+      sessionId !== null
+        ? ({ signal }) => getSessionMessages(sessionId, query, signal)
+        : skipToken,
   });
 }
 

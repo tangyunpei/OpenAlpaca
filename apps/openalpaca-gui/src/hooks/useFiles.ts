@@ -8,6 +8,7 @@
  */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   type UseMutationResult,
@@ -27,8 +28,8 @@ import { useUiStore } from "@/stores/ui";
 export function useFileMetadata(id: string | null): UseQueryResult<FileAsset> {
   return useQuery({
     queryKey: qk.files.metadata(id ?? ""),
-    queryFn: ({ signal }) => getFileMetadata(id as string, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null ? ({ signal }) => getFileMetadata(id, signal) : skipToken,
   });
 }
 

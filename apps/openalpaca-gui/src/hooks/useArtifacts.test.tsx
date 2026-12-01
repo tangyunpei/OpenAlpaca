@@ -6,9 +6,11 @@
  * own attempt even after the old one failed.
  */
 
-import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getArtifactDiff, getArtifactText } from "@/lib/api/artifacts";
 import {
   bootstrapConnection,
   refreshConnection,
@@ -16,7 +18,23 @@ import {
 } from "@/lib/connection";
 import { fixtureHost } from "@/lib/host/fixture";
 
-import { useArtifactContentUrl } from "./useArtifacts";
+import {
+  useArtifactContentUrl,
+  useArtifactDiff,
+  useArtifactText,
+} from "./useArtifacts";
+
+// Only the two reads the id-guard tests observe; the tests above use the
+// real `artifactContentUrl` and the connection through the fixture host.
+vi.mock("@/lib/api/artifacts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/artifacts")>()),
+  getArtifactDiff: vi.fn(async (id: string, from: number, to: number) => ({
+    id,
+    from,
+    to,
+  })),
+  getArtifactText: vi.fn(async () => "text"),
+}));
 
 function serving(token: string): void {
   fixtureHost!.answerConnection({
@@ -69,5 +87,109 @@ describe("useArtifactContentUrl", () => {
 
     act(() => resetConnection());
     expect(result.current).toBeNull();
+  });
+});
+
+/**
+ * The id-guarded reads ask the daemon only when every clause of their guard
+ * holds: each clause alone false keeps the query idle, and a manual refetch
+ * of a query with no id never asks and ends in the error state.
+ */
+
+/** A client of its own per case, with no retry: a failed read ends at once. */
+function client(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function wrapper(queryClient: QueryClient) {
+  return function Wrapper({ children }: { children: React.ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+  };
+}
+
+describe("useArtifactDiff", () => {
+  beforeEach(() => {
+    vi.mocked(getArtifactDiff).mockClear();
+  });
+
+  it("asks only with an id and a pair to compare", async () => {
+    const idle: [string, string | null, number, number][] = [
+      ["no id", null, 1, 2],
+      ["from below 1", "a-1", 0, 2],
+      ["to not after from", "a-1", 2, 2],
+    ];
+    for (const [clause, id, from, to] of idle) {
+      const { result, unmount } = renderHook(
+        () => useArtifactDiff(id, from, to),
+        { wrapper: wrapper(client()) },
+      );
+      await act(async () => {});
+      expect(getArtifactDiff, clause).not.toHaveBeenCalled();
+      expect(result.current.status, clause).toBe("pending");
+      expect(result.current.fetchStatus, clause).toBe("idle");
+      expect(result.current.isEnabled, clause).toBe(false);
+      unmount();
+    }
+
+    const { result } = renderHook(() => useArtifactDiff("a-1", 1, 2), {
+      wrapper: wrapper(client()),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getArtifactDiff).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getArtifactDiff).mock.calls[0]?.slice(0, 3)).toEqual([
+      "a-1",
+      1,
+      2,
+    ]);
+  });
+
+  it("a manual refetch with no id never asks the daemon and ends in the error state", async () => {
+    // Only to keep the library's development-build log out of the output.
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { result } = renderHook(() => useArtifactDiff(null, 1, 2), {
+        wrapper: wrapper(client()),
+      });
+      const refetched = await act(() => result.current.refetch());
+      expect(getArtifactDiff).not.toHaveBeenCalled();
+      expect(refetched.isError).toBe(true);
+      expect(refetched.status).toBe("error");
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+});
+
+describe("useArtifactText", () => {
+  beforeEach(() => {
+    vi.mocked(getArtifactText).mockClear();
+  });
+
+  it("asks only with an id and the caller's go-ahead", async () => {
+    const idle: [string, string | null, boolean][] = [
+      ["no id", null, true],
+      ["not enabled", "a-1", false],
+    ];
+    for (const [clause, id, enabled] of idle) {
+      const { result, unmount } = renderHook(
+        () => useArtifactText(id, enabled),
+        { wrapper: wrapper(client()) },
+      );
+      await act(async () => {});
+      expect(getArtifactText, clause).not.toHaveBeenCalled();
+      expect(result.current.status, clause).toBe("pending");
+      expect(result.current.fetchStatus, clause).toBe("idle");
+      expect(result.current.isEnabled, clause).toBe(false);
+      unmount();
+    }
+
+    const { result } = renderHook(() => useArtifactText("a-1", true), {
+      wrapper: wrapper(client()),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getArtifactText).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getArtifactText).mock.calls[0]?.[0]).toBe("a-1");
   });
 });

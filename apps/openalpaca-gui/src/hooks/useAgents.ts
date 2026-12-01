@@ -1,6 +1,7 @@
 /** Settings → Agents: templates, running instances, per-agent config. */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -55,8 +56,7 @@ export function useAgent(
 ): UseQueryResult<AgentDetailResponse> {
   return useQuery({
     queryKey: qk.agents.detail(id ?? ""),
-    queryFn: ({ signal }) => getAgent(id as string, signal),
-    enabled: id !== null,
+    queryFn: id !== null ? ({ signal }) => getAgent(id, signal) : skipToken,
   });
 }
 
@@ -65,8 +65,8 @@ export function useAgentConfig(
 ): UseQueryResult<AgentConfigResponse> {
   return useQuery({
     queryKey: qk.agents.config(id ?? ""),
-    queryFn: ({ signal }) => getAgentConfig(id as string, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null ? ({ signal }) => getAgentConfig(id, signal) : skipToken,
   });
 }
 

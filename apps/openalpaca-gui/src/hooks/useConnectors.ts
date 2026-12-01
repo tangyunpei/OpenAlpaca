@@ -8,6 +8,7 @@
  */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -93,8 +94,10 @@ export function useConnectorSettings(
 ): UseQueryResult<Record<string, string | null>> {
   return useQuery({
     queryKey: qk.connectors.settings(id ?? ""),
-    queryFn: ({ signal }) => getConnectorSettings(id as string, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null
+        ? ({ signal }) => getConnectorSettings(id, signal)
+        : skipToken,
   });
 }
 

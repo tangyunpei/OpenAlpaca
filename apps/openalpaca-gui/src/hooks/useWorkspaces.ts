@@ -13,6 +13,7 @@
  */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -53,9 +54,8 @@ export function useWorkspace(
 ): UseQueryResult<Workspace | null> {
   return useQuery({
     queryKey: qk.workspaces.detail(path ?? ""),
-    queryFn: ({ signal }) =>
-      path === null ? null : getWorkspace(path, signal),
-    enabled: path !== null,
+    queryFn:
+      path !== null ? ({ signal }) => getWorkspace(path, signal) : skipToken,
     // What is recorded under a root changes only when work is filed there,
     // and a failed lookup should not retry against a path the owner mistyped.
     staleTime: 30_000,

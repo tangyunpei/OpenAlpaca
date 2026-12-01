@@ -15,6 +15,7 @@
  */
 
 import {
+  skipToken,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -142,8 +143,7 @@ export function useArtifactFeed(
 export function useArtifact(id: string | null): UseQueryResult<Artifact> {
   const result = useQuery({
     queryKey: qk.artifacts.detail(id ?? ""),
-    queryFn: ({ signal }) => getArtifact(id as string, signal),
-    enabled: id !== null,
+    queryFn: id !== null ? ({ signal }) => getArtifact(id, signal) : skipToken,
   });
   const row = result.data;
   useSyncedPins(useMemo(() => (row === undefined ? undefined : [row]), [row]));
@@ -156,8 +156,10 @@ export function useArtifactVersions(
 ): UseQueryResult<ArtifactVersion[]> {
   return useQuery({
     queryKey: qk.artifacts.versions(id ?? ""),
-    queryFn: ({ signal }) => listArtifactVersions(id as string, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null
+        ? ({ signal }) => listArtifactVersions(id, signal)
+        : skipToken,
   });
 }
 
@@ -174,8 +176,10 @@ export function useArtifactDiff(
 ): UseQueryResult<ArtifactDiff> {
   return useQuery({
     queryKey: qk.artifacts.diff(id ?? "", from, to),
-    queryFn: ({ signal }) => getArtifactDiff(id as string, from, to, signal),
-    enabled: id !== null && from >= 1 && to > from,
+    queryFn:
+      id !== null && from >= 1 && to > from
+        ? ({ signal }) => getArtifactDiff(id, from, to, signal)
+        : skipToken,
   });
 }
 
@@ -192,8 +196,10 @@ export function useArtifactText(
 ): UseQueryResult<string> {
   return useQuery({
     queryKey: qk.artifacts.content(id ?? ""),
-    queryFn: ({ signal }) => getArtifactText(id as string, signal),
-    enabled: id !== null && enabled,
+    queryFn:
+      id !== null && enabled
+        ? ({ signal }) => getArtifactText(id, signal)
+        : skipToken,
   });
 }
 

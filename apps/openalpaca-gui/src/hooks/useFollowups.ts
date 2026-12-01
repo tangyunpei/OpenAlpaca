@@ -1,6 +1,7 @@
 /** The lane follow-up queue: the pending list, and the two writes. */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -31,8 +32,10 @@ export function useFollowups(
 ): UseQueryResult<FollowupRecord[]> {
   return useQuery({
     queryKey: qk.followups.list(laneKey ?? ""),
-    queryFn: ({ signal }) => listFollowups(laneKey as string, signal),
-    enabled: laneKey !== null && laneKey !== "",
+    queryFn:
+      laneKey !== null && laneKey !== ""
+        ? ({ signal }) => listFollowups(laneKey, signal)
+        : skipToken,
     staleTime: 10_000,
   });
 }

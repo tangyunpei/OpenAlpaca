@@ -13,6 +13,7 @@
  */
 
 import {
+  skipToken,
   useInfiniteQuery,
   useMutation,
   useQueries,
@@ -152,8 +153,10 @@ export function useMemoryNote(
 ): UseQueryResult<MemoryNote> {
   return useQuery({
     queryKey: qk.memory.detail(id ?? "", workspacePath),
-    queryFn: ({ signal }) => getMemory(id as string, workspacePath, {}, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null
+        ? ({ signal }) => getMemory(id, workspacePath, {}, signal)
+        : skipToken,
   });
 }
 
@@ -207,14 +210,10 @@ export function useMemoryRevision(
 ): UseQueryResult<MemoryNote> {
   return useQuery({
     queryKey: qk.memory.revision(id ?? "", revision ?? "", workspacePath),
-    queryFn: ({ signal }) =>
-      getMemory(
-        id as string,
-        workspacePath,
-        { revision: revision as string },
-        signal,
-      ),
-    enabled: id !== null && revision !== null,
+    queryFn:
+      id !== null && revision !== null
+        ? ({ signal }) => getMemory(id, workspacePath, { revision }, signal)
+        : skipToken,
     staleTime: Infinity,
   });
 }
@@ -226,9 +225,10 @@ export function useMemoryHistory(
 ): UseQueryResult<MemoryRevision[]> {
   return useQuery({
     queryKey: qk.memory.history(id ?? "", workspacePath),
-    queryFn: ({ signal }) =>
-      getMemoryHistory(id as string, workspacePath, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null
+        ? ({ signal }) => getMemoryHistory(id, workspacePath, signal)
+        : skipToken,
   });
 }
 
