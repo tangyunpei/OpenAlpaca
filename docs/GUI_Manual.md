@@ -376,7 +376,7 @@ cards. It affects nothing else.
 | Key | Effect |
 |---|---|
 | ⌘K / Ctrl+K | toggle the command palette |
-| Esc | ordered ladder: close the palette → close the artifact picker → leave the file panel for the Work pane → deny a pending tool confirmation |
+| Esc | one step per press, in order: close the palette → close the artifact picker → leave the file panel for the Work pane → deny the oldest pending tool confirmation (holding Esc takes one step; an input method's Esc stays with it; Esc while renaming a conversation only cancels the rename) |
 | ↵ on a focused Approve | approve the pending tool confirmation (Tab from the approval box) |
 | ⌘N | new background job |
 | ⌘⇧S | steer the active run |
@@ -393,9 +393,15 @@ you type.
 The highlight stays on the row you chose while rows come and go; if that row,
 or the request or run it was for, goes away, nothing is highlighted and ↵ does
 nothing until you choose again with an arrow key, Home, End, the pointer or by
-typing. An `Approve pending …` row approves only the request it was drawn for,
-while that request is still pending, and never on the ↵ that confirms an input
-method's text.
+typing. An `Approve pending …` row is chosen only on purpose: opening the
+palette, typing, the row appearing and the pointer resting on it never
+highlight it, so when it is the first row nothing is highlighted and ↵ does
+nothing. Choose it with ↓ (from nothing highlighted, ↓ goes to the first row),
+↑, Home or End, then press ↵ — or click it. Editing the query clears that
+choice, and so does the request being answered or replaced; holding ↵ approves
+at most once. The row approves only the request it was drawn for, while that
+request is still pending. The ↵ that confirms an input method's text runs no
+row, and the arrow keys an input method is using move no highlight.
 
 ## Chat
 
@@ -508,15 +514,17 @@ palette works as before. If you have moved to another control on purpose,
 before the request arrived or while it waited, the focus stays there until you
 open the palette; a control you move to while the palette is open keeps it when
 the palette closes. If the palette gives the focus back to a conversation title
-you were renaming, Esc there cancels the rename and the title you typed, and
-still denies the request, as Esc in that field always does. `Always allow`
-sends `approval_scope: "entire_tool"`: the daemon stops asking about that tool
-for the rest of the current turn or run — the chat turn, the workflow's lead,
-or the one subagent that raised the prompt. It is not remembered beyond that,
-and one agent's approval does not cover another's; its "added to the allowlist"
-note appears only once the daemon has taken the answer. An answer is sent once:
-while it is on its way the buttons are disabled and a second ↵ or Esc does
-nothing.
+you were renaming, the title you typed is still there; Esc there only cancels
+the rename — the old title comes back and the request is not answered — and the
+request's box then takes the focus, where a further Esc denies it. Holding Esc
+takes one step, never more, and an Esc that an input method is using stays with
+it. `Always allow` sends `approval_scope: "entire_tool"`: the daemon stops
+asking about that tool for the rest of the current turn or run — the chat turn,
+the workflow's lead, or the one subagent that raised the prompt. It is not
+remembered beyond that, and one agent's approval does not cover another's; its
+"added to the allowlist" note appears only once the daemon has taken the
+answer. An answer is sent once: while it is on its way the buttons are disabled
+and a second ↵ or Esc does nothing.
 
 **More than one prompt pending.** A lead running subagents in parallel can
 raise several prompts at once. `Approve`, `Deny`, `Always allow`, ↵ on the

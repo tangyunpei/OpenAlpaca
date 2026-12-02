@@ -261,6 +261,7 @@ function KeyLadder() {
   const pending = useConfirmationStore((s) => s.pending);
   useGlobalKeys({
     blocked: pending !== null,
+    requestId: pending?.requestId ?? null,
     onDeny: pending?.deny,
   });
   return null;

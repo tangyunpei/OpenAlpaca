@@ -447,7 +447,7 @@ export default function ChatView({
           runId: session.blockedRunId,
           requestId: session.pendingRequestId,
           approve: session.approve,
-          deny: session.deny,
+          deny: session.denyRequest,
         }
       : null,
   );

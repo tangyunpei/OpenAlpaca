@@ -51,6 +51,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -333,6 +334,11 @@ export interface ChatSession {
   answering: boolean;
   approve: () => void;
   deny: () => void;
+  /**
+   * Escape's deny, bound to the request the keypress found: dispatched only
+   * while that request is still the oldest pending one.
+   */
+  denyRequest: (requestId: string) => void;
   alwaysAllow: () => void;
 
   /**
@@ -1386,17 +1392,18 @@ export function useChatSession(): ChatSession {
 
   // The mutation object is a fresh identity every render, but its `mutate` is
   // one function for the life of the hook (TanStack Query's own
-  // `useCallback`), so `approve`/`deny` stay stable on it — which is what the
-  // window key binding wants.
+  // `useCallback`), so `approve`/`deny` stay stable on it; the window's Escape
+  // reaches `denyRequest`, which changes with the head it is bound to.
   const respond = stream.respond.mutate;
   /**
    * An answer is in flight (G1, Round G). The buttons are disabled on
-   * `answering`, but Escape reaches `deny` from the window's key ladder, Enter
-   * reaches `approve` through the focused Approve, whose `disabled` may lag a
-   * commit, and a second keypress can land before the re-render that
-   * would carry `answering` there — so the gate is here, set synchronously,
-   * on the one path every surface goes through. Two Enters used to post the
-   * same answer twice and draw the daemon's 404 for the second.
+   * `answering`, but Escape reaches `denyRequest` from the window's key
+   * ladder, Enter reaches `approve` through the focused Approve, whose
+   * `disabled` may lag a commit, and a second keypress can land before the
+   * re-render that would carry `answering` there — so the gate is here, set
+   * synchronously, on the one path every surface goes through. Two Enters
+   * used to post the same answer twice and draw the daemon's 404 for the
+   * second.
    */
   const answeringRef = useRef(false);
 
@@ -1479,6 +1486,33 @@ export function useChatSession(): ChatSession {
 
   const approve = useCallback(() => answer("approved"), [answer]);
   const deny = useCallback(() => answer("denied"), [answer]);
+
+  /**
+   * The oldest pending request as last committed — written in the commit
+   * that draws its box, never during render — so a deny captured for an
+   * older head can be refused (Astra's decision of 2026-12-01). A LAYOUT
+   * effect, not a passive one: a passive write could still name the old
+   * head after the new box is painted and focused.
+   */
+  const headIdRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    headIdRef.current = firstConfirmation?.requestId ?? null;
+  }, [firstConfirmation]);
+
+  /**
+   * The window's Escape: deny `requestId` only while it is still the oldest
+   * pending request — the one this closure's render drew AND the one last
+   * committed. A head that changed after the keypress was read denies
+   * nothing, to either request.
+   */
+  const denyRequest = useCallback(
+    (requestId: string) => {
+      if (firstConfirmation?.requestId !== requestId) return;
+      if (headIdRef.current !== requestId) return;
+      answer("denied");
+    },
+    [answer, firstConfirmation],
+  );
   const alwaysAllow = useCallback(() => {
     // A per-call card has no *Always allow* (design 09 §4.2): the daemon
     // would ignore the scope, and a toast saying otherwise would be a lie.
@@ -1529,6 +1563,7 @@ export function useChatSession(): ChatSession {
     answering: stream.respond.isPending,
     approve,
     deny,
+    denyRequest,
     alwaysAllow,
 
     confirmationsError: pendingConfirmations.error,

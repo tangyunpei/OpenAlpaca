@@ -15,9 +15,10 @@
  * exactly once:
  *
  *   `useGlobalKeys`      ⌘K and the ordered Escape ladder, with the ladder's
- *                        last rung (deny) supplied by the chat lane's
- *                        published confirmation. No window binding answers
- *                        Enter: it approves only from a focused Approve.
+ *                        last rung (deny, bound to the request pending at
+ *                        the keypress) supplied by the chat lane's published
+ *                        confirmation. No window binding answers Enter: it
+ *                        approves only from a focused Approve.
  *   `useCommandShortcuts` the palette's own shortcuts — ⌘N, ⌘⇧S, ⌘1–4, ⌘⇧D,
  *                        ⌘, — bound off the same catalogue the palette draws.
  *
@@ -81,6 +82,7 @@ export function AppFrame() {
 
   useGlobalKeys({
     blocked: pending !== null,
+    requestId: pending?.requestId ?? null,
     onDeny: pending?.deny,
   });
   useCommandShortcuts(useCommandCatalog());

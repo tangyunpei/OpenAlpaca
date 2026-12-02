@@ -16,8 +16,12 @@
  *    a row and its target, not to a position (N-GUI-3): it stays on its row as
  *    the list changes, and when the row or its target goes nothing is
  *    highlighted — and ↵ does nothing — until a key, the pointer or a new
- *    query chooses again. The ↵ that commits an input method's text never
- *    runs an `Approve` row.
+ *    query chooses again. An `Approve` row is chosen only by a key, bound to
+ *    its request: opening the palette, typing, its arriving and the pointer
+ *    never highlight it — when it would be the first row nothing is
+ *    highlighted — and a held ↵'s repeat never runs it; a click runs it. A
+ *    key that belongs to an input method — the ↵ that commits its text, its
+ *    candidate arrows — selects no row and runs none.
  *  * **The `Find <filename>` rows are a query.** `GET /v1/artifacts?q=` is
  *    asked for whatever was typed and one row is appended per hit, opening that
  *    artifact in the Library on the Preview tab. No text, no rows — the palette
@@ -60,10 +64,20 @@ export function CommandPalette({ pendingConfirmation }: CommandPaletteProps) {
 const FIND_LIMIT = 5;
 
 /**
+ * An `Approve` row runs only after a deliberate choice (Astra's decision
+ * of 2026-12-01): a key — ↓, ↑, Home, End — or a click. Opening the
+ * palette, typing, its arriving and the pointer never highlight it.
+ */
+function isApproval(command: Command): boolean {
+  return command.group === "Approve";
+}
+
+/**
  * The highlight, by identity: `first` is resolved once to the first row (on
- * open and on each new query, or to the first row to arrive), `row` holds a
- * command's id — its target included — and `none` is a cleared highlight
- * waiting for a deliberate choice.
+ * open and on each new query, or to the first row to arrive), or to `none`
+ * when that row is an `Approve` row; `row` holds a command's id — its target
+ * included — and `none` is a cleared highlight waiting for a deliberate
+ * choice.
  */
 type Highlight =
   { kind: "first" } | { kind: "row"; id: string } | { kind: "none" };
@@ -106,12 +120,19 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
 
   // The highlight follows its row as the list changes, never a position.
   // Adjusted while rendering, in place in the same render as the change:
-  // `first` resolves once to the first row, and a row that is gone — or
-  // whose target is (its id carries it) — clears the highlight. Nothing
-  // silently moves it onto another row.
+  // `first` resolves once to the first row — never an `Approve` row: with
+  // one first it resolves to none — and a row that is gone — or whose
+  // target is (its id carries it) — clears the highlight. Nothing silently
+  // moves it onto another row.
   const firstRow = results[0];
   if (highlight.kind === "first" && firstRow !== undefined) {
-    setHighlight({ kind: "row", id: firstRow.id });
+    // `first` never lands on an `Approve` row: with one first, nothing is
+    // highlighted until a key chooses — opening and typing never authorize.
+    setHighlight(
+      isApproval(firstRow)
+        ? { kind: "none" }
+        : { kind: "row", id: firstRow.id },
+    );
   } else if (
     highlight.kind === "row" &&
     !results.some((command) => command.id === highlight.id)
@@ -134,6 +155,10 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // A key that belongs to an input method is the input method's: it selects
+      // no row and runs none — its candidate arrows are no deliberate choice,
+      // and "Enter committing composition never runs a palette command".
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (results.length === 0) return;
       const choose = (command: Command | undefined): void => {
         if (command !== undefined) {
@@ -173,16 +198,10 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
         return;
       }
       if (event.key === "Enter") {
-        // The Enter that commits an input method's text is the input
-        // method's: it never runs an `Approve` row ("compositionend alone
-        // must not … approve"). Every other row runs as before.
-        if (
-          active?.group === "Approve" &&
-          (event.nativeEvent.isComposing || event.keyCode === 229)
-        ) {
-          return;
-        }
         event.preventDefault();
+        // A held Enter's repeat never approves (Astra's decision of
+        // 2026-12-01); prevented, so a focused row button does not run either.
+        if (event.repeat && active !== undefined && isApproval(active)) return;
         // With nothing highlighted, Enter does nothing.
         if (active !== undefined) runCommand(active);
       }
@@ -237,7 +256,12 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
               key={command.id}
               command={command}
               active={command.id === active?.id}
-              onHover={() => setHighlight({ kind: "row", id: command.id })}
+              onHover={() => {
+                // Visual only on an `Approve` row: the pointer never arms ↵ there.
+                if (!isApproval(command)) {
+                  setHighlight({ kind: "row", id: command.id });
+                }
+              }}
               onRun={() => runCommand(command)}
             />
           ))}
@@ -281,7 +305,9 @@ function PaletteRow({ command, active, onHover, onRun }: PaletteRowProps) {
       className={cn(
         "flex w-full cursor-pointer items-center gap-[11px] rounded-lg border-none px-[10px] py-[9px] text-left",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
-        active ? "bg-muted-2" : "bg-transparent",
+        active
+          ? "bg-muted-2"
+          : cn("bg-transparent", isApproval(command) && "hover:bg-muted-2"),
       )}
     >
       <span className="w-[66px] shrink-0 font-mono text-2xs tracking-tag text-muted-fg uppercase">

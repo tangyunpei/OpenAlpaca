@@ -212,7 +212,23 @@ export function SessionSidebar({
                         value={draftTitle}
                         onChange={(event) => setDraftTitle(event.target.value)}
                         onKeyDown={(event) => {
-                          if (event.key === "Escape") setRenamingId(null);
+                          if (event.key !== "Escape") return;
+                          // One action per fresh press (Astra's decision of
+                          // 2026-12-01): a held key's repeats and an input
+                          // method's Escape leave the rename as it is.
+                          if (event.repeat) return;
+                          if (
+                            event.nativeEvent.isComposing ||
+                            event.keyCode === 229
+                          ) {
+                            return;
+                          }
+                          // This Escape cancels the rename and nothing else:
+                          // stopped here, it never reaches the window's
+                          // Escape ladder, even though the cancel unmounts
+                          // this input before the event would have got there.
+                          event.stopPropagation();
+                          setRenamingId(null);
                         }}
                         className="w-full rounded-md border border-line-strong bg-main px-[7px] py-[5px] text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-blue"
                       />

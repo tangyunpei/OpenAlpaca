@@ -537,8 +537,11 @@ belong on the daemon:
   persists the widths and the pin cache, nothing else), so they reset on a reload.
 - Toast queue (2600 ms auto-dismiss).
 - Keyboard map: `⌘K` palette, `Esc` (palette → picker → side panel → deny pending
-  confirmation), `Enter` approves a pending confirmation only from a focused
-  Approve (Tab from the approval box, which takes the focus for each new request).
+  confirmation; one step per fresh press: a held key's repeats and an input
+  method's `Esc` take none, `Esc` in the conversation-title field only cancels
+  the rename, and the deny names the request pending at the keypress), `Enter`
+  approves a pending confirmation only from a focused Approve (Tab from the
+  approval box, which takes the focus for each new request).
 
 ---
 

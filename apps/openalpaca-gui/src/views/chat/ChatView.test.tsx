@@ -341,6 +341,7 @@ function KeyLadder() {
   const pending = useConfirmationStore((s) => s.pending);
   useGlobalKeys({
     blocked: pending !== null,
+    requestId: pending?.requestId ?? null,
     onDeny: pending?.deny,
   });
   return null;
@@ -1546,6 +1547,142 @@ describe("ChatView — the approval box takes the focus, never Approve (N-GUI-3)
     await raise(source, "req-1");
     expect(rename).toHaveFocus();
     expect(approvalBox()).not.toHaveFocus();
+  });
+
+  it("takes one action per Escape: closes the palette, then cancels the rename, then denies", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    // The first press closes the palette; the rename comes back as typed.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(answers()).toHaveLength(0);
+
+    // The second, in the field, only cancels the rename.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Conversation title")).toBeNull();
+    expect(screen.queryByText("Connector audit notes")).toBeNull();
+    expect(screen.getAllByText("Connector audit").length).toBeGreaterThan(0);
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    // The input is gone, so the request's box — never a button — has it.
+    await waitFor(() => expect(approvalBox()).toHaveFocus());
+
+    // The third, fresh and unhandled, denies that request once.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answers()).toHaveLength(1));
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: false });
+  });
+
+  it("lets a held Escape close the palette and nothing more, and a repeat in the restored field does nothing", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    // Three keydowns (two of them repeats), then one release.
+    await user.keyboard("{Escape>3/}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(answers()).toHaveLength(0);
+
+    // A repeat landing in the restored field, as when the release wait
+    // ends under a still-held Escape.
+    fireEvent.keyDown(field, { key: "Escape", repeat: true });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("leaves an input method's Escape with it, in the rename field and in the palette", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+
+    fireEvent.compositionStart(field);
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    fireEvent.compositionEnd(field);
+
+    openPalette();
+    const combobox = screen.getByRole("combobox");
+    fireEvent.keyDown(combobox, { key: "Escape", isComposing: true });
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(combobox, { key: "Escape", keyCode: 229 });
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field).toHaveFocus();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("denies neither request when the oldest changed after the Escape read it, and a fresh Escape denies the new oldest once", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    expect(approvalBox()).toHaveFocus();
+    // The pair the window's listener holds while the next head is drawn.
+    const held = useConfirmationStore.getState().pending;
+    expect(held?.requestId).toBe("req-1");
+
+    await answeredElsewhere("req-1", "shell_execute");
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(useConfirmationStore.getState().pending?.requestId).toBe("req-2");
+
+    // In jsdom `act` flushes the publish before any key can land, so the
+    // stale listener's call is made directly, as it would be in that moment.
+    act(() => held?.deny("req-1"));
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    expect(approvalBox()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answersTo("req-2")).toHaveLength(1));
+    expect(answersTo("req-2")[0]?.body).toEqual({ approved: false });
+    expect(answersTo("req-1")).toHaveLength(0);
   });
 });
 

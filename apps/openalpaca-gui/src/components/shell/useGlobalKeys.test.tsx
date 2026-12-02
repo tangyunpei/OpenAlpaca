@@ -42,7 +42,7 @@ describe("useGlobalKeys", () => {
 
   it("walks the Escape ladder in order: palette → picker → panel → deny", () => {
     const onDeny = vi.fn();
-    render(<Harness blocked onDeny={onDeny} />);
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
 
     useUiStore.setState({
       paletteOpen: true,
@@ -78,6 +78,84 @@ describe("useGlobalKeys", () => {
     render(<Harness onDeny={onDeny} />);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onDeny).not.toHaveBeenCalled();
+  });
+
+  it("denies the request pending at the keydown, and nothing without one", () => {
+    const onDeny = vi.fn();
+    const { rerender } = render(<Harness blocked onDeny={onDeny} />);
+
+    // No request id known: the rung is bound to nothing, so it denies nothing.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).not.toHaveBeenCalled();
+
+    rerender(<Harness blocked requestId="req-1" onDeny={onDeny} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
+    expect(onDeny).toHaveBeenLastCalledWith("req-1");
+
+    rerender(<Harness blocked requestId="req-2" onDeny={onDeny} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledTimes(2);
+    expect(onDeny).toHaveBeenLastCalledWith("req-2");
+  });
+
+  it("takes one rung per fresh press: a held Escape's repeats run none", () => {
+    const onDeny = vi.fn();
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
+    useUiStore.setState({
+      paletteOpen: true,
+      panelArtifactId: "findings",
+      workOpen: false,
+    });
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useUiStore.getState().panelArtifactId).toBeNull();
+    expect(useUiStore.getState().workOpen).toBe(true);
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
+    expect(onDeny).toHaveBeenLastCalledWith("req-1");
+  });
+
+  it("leaves an input method's Escape to it", () => {
+    const onDeny = vi.fn();
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
+    useUiStore.setState({ paletteOpen: true });
+
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    useUiStore.setState({ paletteOpen: false });
+    // `fireEvent` returns false when a listener called `preventDefault()`.
+    expect(
+      fireEvent.keyDown(window, { key: "Escape", isComposing: true }),
+    ).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "Escape", keyCode: 229 })).toBe(
+      true,
+    );
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
   });
 
   it("never claims Enter: the window leaves it to the focused control", () => {

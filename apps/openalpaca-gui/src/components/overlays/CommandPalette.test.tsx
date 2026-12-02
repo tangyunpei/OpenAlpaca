@@ -499,10 +499,10 @@ describe("CommandPalette — the highlight across a changing list", () => {
       <CommandPalette pendingConfirmation={PENDING} />,
     );
 
-    /** The pointer on the Approve row, then its request answered elsewhere. */
+    /** The Approve row chosen by a key, then its request answered elsewhere. */
     async function clear(): Promise<void> {
       rerender(<CommandPalette pendingConfirmation={PENDING} />);
-      await user.hover(option(/Approve pending/));
+      await user.keyboard("{Home}{ArrowDown}{ArrowDown}");
       expect(option(/Approve pending/)).toHaveAttribute(
         "aria-selected",
         "true",
@@ -579,6 +579,257 @@ describe("CommandPalette — the highlight across a changing list", () => {
     expect(useUiStore.getState().paletteOpen).toBe(true);
 
     fireEvent.keyDown(combobox, { key: "Enter", keyCode: 229 });
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("runs no row on the Enter that commits an input method's text", async () => {
+    const user = userEvent.setup();
+    render(<CommandPalette />);
+    const combobox = screen.getByRole("combobox");
+    await user.type(combobox, "work");
+    expect(option(/Work — all runs/)).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(combobox, { key: "Enter", isComposing: true });
+    expect(useUiStore.getState().view).toBe("chat");
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    fireEvent.keyDown(combobox, { key: "Enter", keyCode: 229 });
+    expect(useUiStore.getState().view).toBe("chat");
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    await user.keyboard("{Enter}");
+    expect(useUiStore.getState().view).toBe("work");
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("selects nothing on a key an input method is using", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    const combobox = screen.getByRole("combobox");
+    await user.type(combobox, "approve");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    // `fireEvent` returns false when a listener called `preventDefault()`.
+    expect(
+      fireEvent.keyDown(combobox, { key: "ArrowDown", isComposing: true }),
+    ).toBe(true);
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+    expect(
+      fireEvent.keyDown(combobox, { key: "ArrowDown", keyCode: 229 }),
+    ).toBe(true);
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    // A fresh key still chooses.
+    await user.keyboard("{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("approves nothing on Enter as the palette opens with a request pending", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    expect(activeDescendant()).toBe(option(/New background job/).id);
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "false");
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(useUiStore.getState().view).toBe("chat");
+  });
+
+  it("highlights nothing when the Approve row is the only match, and Down then Enter approves it once", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    await user.type(screen.getByRole("combobox"), "approve");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    await user.keyboard("{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+    expect(activeDescendant()).toBe("oa-palette-approve.req-1");
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("does not highlight an Approve row that arrives as the first row", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<CommandPalette />);
+    await user.type(screen.getByRole("combobox"), "shell");
+    expect(
+      await screen.findByText("No commands or files match that."),
+    ).toBeInTheDocument();
+
+    rerender(
+      <CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />,
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(option(/Approve pending/)).toBeInTheDocument();
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+  });
+
+  it("never lets the pointer arm Enter on an Approve row", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    const combobox = screen.getByRole("combobox");
+    await user.type(combobox, "approve");
+    expect(selectedRows()).toEqual([]);
+
+    await user.hover(option(/Approve pending/));
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "false");
+    expect(activeDescendant()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    // The pointer on an ordinary row still highlights it.
+    await user.clear(combobox);
+    expect(activeDescendant()).toBe(option(/New background job/).id);
+    await user.hover(option(/Memory — notes/));
+    expect(activeDescendant()).toBe(option(/Memory — notes/).id);
+    await user.hover(option(/Approve pending/));
+    expect(activeDescendant()).toBe(option(/Memory — notes/).id);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it("approves the current request once on a click, with nothing chosen", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "false");
+
+    await user.click(option(/Approve pending/));
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("keeps an Approve row chosen by a key through a reorder and approves it once", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    const before = tasks.data;
+    try {
+      const { rerender } = render(
+        <CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />,
+      );
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(selectedRows()).toEqual([2]);
+      expect(option(/Approve pending/)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      // The Steer row above it goes: the Approve row moves up and stays.
+      tasks.data = [];
+      rerender(
+        <CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />,
+      );
+      expect(screen.queryByRole("option", { name: /Steer/ })).toBeNull();
+      expect(selectedRows()).toEqual([1]);
+      expect(activeDescendant()).toBe("oa-palette-approve.req-1");
+
+      // Its label changes; it is still the same request's row.
+      rerender(
+        <CommandPalette
+          pendingConfirmation={{ ...PENDING, count: 2, onApprove }}
+        />,
+      );
+      expect(option(/oldest of 2 pending/)).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await user.keyboard("{Enter}");
+      expect(onApprove).toHaveBeenCalledOnce();
+      expect(useUiStore.getState().paletteOpen).toBe(false);
+    } finally {
+      tasks.data = before;
+    }
+  });
+
+  it("clears a chosen Approve row when another request replaces it or the query is edited", async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <CommandPalette pendingConfirmation={{ ...PENDING, onApprove: first }} />,
+    );
+    await user.type(screen.getByRole("combobox"), "approve");
+    await user.keyboard("{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+
+    // The same label, another request.
+    rerender(
+      <CommandPalette
+        pendingConfirmation={{
+          ...PENDING,
+          requestId: "req-2",
+          onApprove: second,
+        }}
+      />,
+    );
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    await user.keyboard("{ArrowDown}");
+    expect(activeDescendant()).toBe("oa-palette-approve.req-2");
+    // Typed at the caret: "approve p" still matches the row.
+    await user.keyboard(" p");
+    expect(screen.getByRole("combobox")).toHaveValue("approve p");
+    expect(option(/Approve pending/)).toBeInTheDocument();
+    expect(selectedRows()).toEqual([]);
+    expect(activeDescendant()).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+  });
+
+  it("never approves on a held Enter's repeat", async () => {
+    const onApprove = vi.fn();
+    const user = userEvent.setup();
+    render(<CommandPalette pendingConfirmation={{ ...PENDING, onApprove }} />);
+    const combobox = screen.getByRole("combobox");
+    await user.type(combobox, "approve");
+    await user.keyboard("{ArrowDown}");
+    expect(option(/Approve pending/)).toHaveAttribute("aria-selected", "true");
+
+    // `fireEvent` returns false when a listener called `preventDefault()`.
+    expect(fireEvent.keyDown(combobox, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
     expect(onApprove).not.toHaveBeenCalled();
     expect(useUiStore.getState().paletteOpen).toBe(true);
 

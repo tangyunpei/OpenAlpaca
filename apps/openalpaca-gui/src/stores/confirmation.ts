@@ -46,8 +46,13 @@ export interface PendingToolConfirmation {
   requestId: string;
   /** `resolve("approved")`. */
   approve: () => void;
-  /** `resolve("denied")`. */
-  deny: () => void;
+  /**
+   * `resolve("denied")` for `requestId`, only while it is still the oldest
+   * pending request the chat view has drawn; otherwise nothing (Astra's
+   * decision of 2026-12-01: a deny is bound to the request the keypress
+   * found).
+   */
+  deny: (requestId: string) => void;
 }
 
 interface ConfirmationState {
