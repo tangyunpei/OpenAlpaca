@@ -105,10 +105,11 @@ function typeSecret(value = SECRET) {
 
 describe("saving a key", () => {
   it("sends the CLI's body: `id`, never `key_id`", async () => {
+    const user = userEvent.setup();
     const { onDone, onCancel } = renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
 
     expect(state.upserts).toHaveLength(1);
     const call = state.upserts[0];
@@ -128,6 +129,7 @@ describe("saving a key", () => {
   });
 
   it("sends the chosen priority, source and notes", async () => {
+    const user = userEvent.setup();
     renderForm();
 
     typeSecret();
@@ -140,7 +142,7 @@ describe("saving a key", () => {
     fireEvent.change(screen.getByLabelText("Notes (optional)"), {
       target: { value: "  work account  " },
     });
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
 
     expect(state.upserts[0]?.key).toMatchObject({
       priority: "fallback",
@@ -156,11 +158,12 @@ describe("saving a key", () => {
   });
 
   it("says a refused save in the daemon's terms and keeps the form open", async () => {
+    const user = userEvent.setup();
     state.upsertFail = new ApiError("empty", 400, "INVALID_KEY_FORMAT");
     const { onCancel } = renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The daemon would not take that key: it is empty.",
@@ -188,12 +191,11 @@ describe("a switched-off provider (D-F)", () => {
   });
 
   it("offers the switch, and pressing it is the only thing that enables", async () => {
+    const user = userEvent.setup();
     const { onEnableProvider, rerender, onChangeProvider, onDone, onCancel } =
       renderForm("openai");
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "Turn openai on" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Turn openai on" }));
 
     expect(onEnableProvider).toHaveBeenCalledTimes(1);
     expect(onEnableProvider).toHaveBeenCalledWith("openai");
@@ -251,6 +253,7 @@ describe("a switched-off provider (D-F)", () => {
   });
 
   it("saves once the enable has settled on", async () => {
+    const user = userEvent.setup();
     const props = {
       onChangeProvider: vi.fn(),
       onDone: vi.fn(),
@@ -266,12 +269,13 @@ describe("a switched-off provider (D-F)", () => {
 
     rerender(<AddKeyForm provider="openai" enableBusy={false} {...props} />);
     expect(screen.queryByText(SWITCH_PENDING_NOTE)).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
     expect(state.upserts).toHaveLength(1);
     expect(state.upserts[0]?.provider).toBe("openai");
   });
 
   it("never turns the provider on by itself", async () => {
+    const user = userEvent.setup();
     const { onEnableProvider } = renderForm("openai");
 
     typeSecret();
@@ -279,7 +283,7 @@ describe("a switched-off provider (D-F)", () => {
       target: { value: "note" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-    await userEvent.click(screen.getByRole("radio", { name: "openai" }));
+    await user.click(screen.getByRole("radio", { name: "openai" }));
 
     expect(onEnableProvider).not.toHaveBeenCalled();
     expect(state.upserts).toEqual([]);
@@ -288,6 +292,7 @@ describe("a switched-off provider (D-F)", () => {
 
 describe("checking a key", () => {
   it("never gates the save: a 504 is advisory", async () => {
+    const user = userEvent.setup();
     state.validateFail = new ApiError(
       "validation deadline passed",
       504,
@@ -296,18 +301,19 @@ describe("checking a key", () => {
     renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Check key" }));
+    await user.click(screen.getByRole("button", { name: "Check key" }));
 
     expect(
       screen.getByText(/Could not check the key — the daemon did not answer/),
     ).toBeInTheDocument();
     const save = screen.getByRole("button", { name: "Save key" });
     expect(save).toBeEnabled();
-    await userEvent.click(save);
+    await user.click(save);
     expect(state.upserts).toHaveLength(1);
   });
 
   it("reads the reason from format_error, not message", async () => {
+    const user = userEvent.setup();
     state.validateResult = {
       valid: false,
       format_error: "Anthropic API keys start with 'sk-ant-'.",
@@ -319,7 +325,7 @@ describe("checking a key", () => {
     renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Check key" }));
+    await user.click(screen.getByRole("button", { name: "Check key" }));
 
     expect(
       screen.getByText(
@@ -329,6 +335,7 @@ describe("checking a key", () => {
   });
 
   it("falls back to the CLI's literal when there is no reason", async () => {
+    const user = userEvent.setup();
     state.validateResult = {
       valid: false,
       format_error: null,
@@ -340,7 +347,7 @@ describe("checking a key", () => {
     renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Check key" }));
+    await user.click(screen.getByRole("button", { name: "Check key" }));
 
     expect(
       screen.getByText("Key rejected — Key validation failed"),
@@ -348,6 +355,7 @@ describe("checking a key", () => {
   });
 
   it("forgets the answer the moment the key changes", async () => {
+    const user = userEvent.setup();
     state.validateResult = {
       valid: true,
       format_error: null,
@@ -359,7 +367,7 @@ describe("checking a key", () => {
     renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Check key" }));
+    await user.click(screen.getByRole("button", { name: "Check key" }));
     expect(screen.getByText("Key looks valid.")).toBeInTheDocument();
 
     typeSecret(`${SECRET}-edited`);
@@ -367,10 +375,11 @@ describe("checking a key", () => {
   });
 
   it("runs only when asked — typing and saving do not check", async () => {
+    const user = userEvent.setup();
     renderForm();
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
 
     expect(state.validations).toEqual([]);
   });
@@ -400,6 +409,7 @@ describe("a provider that needs no key", () => {
 
 describe("the secret", () => {
   it("is hidden, and never leaves the input except in the request bodies", async () => {
+    const user = userEvent.setup();
     state.validateFail = new ApiError(
       "no answer",
       504,
@@ -412,8 +422,8 @@ describe("the secret", () => {
     expect(input).toHaveAttribute("type", "password");
 
     typeSecret();
-    await userEvent.click(screen.getByRole("button", { name: "Check key" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+    await user.click(screen.getByRole("button", { name: "Check key" }));
+    await user.click(screen.getByRole("button", { name: "Save key" }));
 
     // The upsert carried it (that is its job), and the check is the one other
     // request whose whole purpose is the secret.

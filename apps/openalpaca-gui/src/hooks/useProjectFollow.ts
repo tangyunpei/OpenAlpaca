@@ -17,6 +17,11 @@
  * project is listed nowhere (its data was deleted), is left as it is: the
  * Project card's note says the folder may have moved.
  *
+ * The follow goes through the project store's `followProject` (N-GUI-1),
+ * not `setPath`: with nothing held aside it is the same save, but a project
+ * kept only for a chat started before the served store was known is moved
+ * in memory and never saved over that store's own project.
+ *
  * Mounted once, at the app's root, so it runs whatever view is open — the
  * chat's turns are what it protects.
  */
@@ -51,7 +56,7 @@ export function followedToast(root: string): string {
 export function useProjectFollow(): void {
   const path = useProjectStore((s) => s.path);
   const id = useProjectStore((s) => s.id);
-  const setPath = useProjectStore((s) => s.setPath);
+  const followProject = useProjectStore((s) => s.followProject);
   const showToast = useUiStore((s) => s.showToast);
   const stopped = useStopIntent() !== null;
   const status = useDaemonStatus(path);
@@ -85,7 +90,7 @@ export function useProjectFollow(): void {
     if (path === null || id === null || listed === undefined) return;
     const target = projectToFollow(path, id, listed);
     if (target === null) return;
-    setPath(target.root, target.id);
+    followProject(target.root, target.id);
     showToast(followedToast(target.root));
-  }, [path, id, listed, setPath, showToast]);
+  }, [path, id, listed, followProject, showToast]);
 }

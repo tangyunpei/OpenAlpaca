@@ -26,6 +26,7 @@ const rerun = () => {
 
 describe("TerminalRunRow", () => {
   it("disables Re-run while that re-run is in flight", async () => {
+    const user = userEvent.setup();
     const onAction = vi.fn();
     render(
       <TerminalRunRow
@@ -39,7 +40,7 @@ describe("TerminalRunRow", () => {
 
     const button = screen.getByRole("button", { name: "Re-run" });
     expect(button).toBeDisabled();
-    await userEvent.click(button);
+    await user.click(button);
     expect(onAction).not.toHaveBeenCalled();
   });
 
@@ -59,6 +60,7 @@ describe("TerminalRunRow", () => {
 
 describe("TerminalBanner", () => {
   it("disables the action that is in flight", async () => {
+    const user = userEvent.setup();
     const onAction = vi.fn();
     render(
       <TerminalBanner
@@ -72,7 +74,7 @@ describe("TerminalBanner", () => {
 
     const button = screen.getByRole("button", { name: "Re-run" });
     expect(button).toBeDisabled();
-    await userEvent.click(button);
+    await user.click(button);
     expect(onAction).not.toHaveBeenCalled();
   });
 

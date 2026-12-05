@@ -4,7 +4,7 @@
  * `GET /v1/chat/confirmations` snapshot).
  *
  * Pinned here as a table because accepting a prompt blocks this composer and
- * arms Enter-approve: the rows it *rejects* are as much the contract as the
+ * its approval box: the rows it *rejects* are as much the contract as the
  * ones it takes, and V9 asked specifically what happens to the `lane_key:
  * null` rows a lead-agent run raises.
  */

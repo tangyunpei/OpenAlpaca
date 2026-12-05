@@ -22,7 +22,13 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+} from "react";
 
 import {
   getChatHistory,
@@ -44,6 +50,7 @@ import {
   type ChatStreamHandle,
   type ChatStreamState,
   type SendChatOptions,
+  type SendChatProgress,
 } from "@/lib/chat-stream";
 import {
   isConfirmationOver,
@@ -137,7 +144,7 @@ export interface ChatStreamOptions {
    * this view.
    *
    * `/v1/events` forwards every frame to every client with no lane filter, and
-   * a confirmation accepted here blocks the composer and arms Enter-approve —
+   * a confirmation accepted here blocks the composer and its approval box —
    * so answering one raised by a scheduled skill, a connector or a wake turn
    * would widen a foreign agent's run from this window. Omitted, every frame
    * is accepted, which is the pre-filter behaviour and is what a caller with
@@ -151,7 +158,16 @@ export interface ChatStreamController {
   /** A confirmation is pending — the composer is replaced by the banner. */
   blocked: boolean;
   active: boolean;
-  send: (options: SendChatOptions) => Promise<void>;
+  /**
+   * Send a turn and open its stream. `progress.onFetch` runs as the request
+   * leaves the window, `progress.onAccepted` once the daemon answered `2xx`,
+   * before the stream opens: a rejection after it is a turn that started,
+   * not one that was refused.
+   */
+  send: (
+    options: SendChatOptions,
+    progress?: SendChatProgress,
+  ) => Promise<void>;
   /**
    * Approve/deny the oldest pending confirmation, or a named one.
    *
@@ -217,11 +233,11 @@ export function useChatStream(
 
   // The WS subscription is opened once and never re-subscribes, so both of the
   // things its filter needs — the caller's predicate and this stream's own id —
-  // are read through refs refreshed on every render.
-  const acceptsRef = useRef(options.accepts);
-  acceptsRef.current = options.accepts;
-  const streamIdRef = useRef(state.streamId);
-  streamIdRef.current = state.streamId;
+  // are read through an effect event, as the latest committed render has them.
+  const accepted = useEffectEvent(
+    (event: ToolConfirmationEvent): boolean =>
+      options.accepts === undefined || options.accepts(event, state.streamId),
+  );
 
   useEffect(
     () => () => {
@@ -249,9 +265,7 @@ export function useChatStream(
           return;
         }
         if (event.type !== "tool_confirmation_requested") return;
-        const accepts = acceptsRef.current;
-        if (accepts !== undefined && !accepts(event, streamIdRef.current))
-          return;
+        if (!accepted(event)) return;
         dispatch({
           type: "confirmation",
           request: {
@@ -299,11 +313,14 @@ export function useChatStream(
   }, [state.phase, client]);
 
   const send = useCallback(
-    async (options: SendChatOptions) => {
+    async (options: SendChatOptions, progress?: SendChatProgress) => {
       handleRef.current?.close();
       handleRef.current = null;
 
-      const { stream_id, lane_key } = await sendChatMessage(options);
+      // `onAccepted` fires at the daemon's `2xx`: whatever happens below —
+      // an unreadable body, a stream that cannot open — the turn has started
+      // (N-GUI-1's start tickets, N-GUI-2's outcome read this).
+      const { stream_id, lane_key } = await sendChatMessage(options, progress);
       // Immediately — the worker sleeps 100 ms and there is no replay.
       handleRef.current = await startChatStream({
         streamId: stream_id,

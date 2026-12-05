@@ -1,14 +1,14 @@
 /**
  * The chat view end to end, over the real data layer.
  *
- * Only the two edges are doubled — the Tauri discovery command and the two
+ * Only the two edges are doubled — the shell's discovery command (answered by
+ * FixtureHost, `lib/host/fixture.ts`) and the two
  * transports (`fetch`, `EventSource`) — so the SSE state machine, the query
  * layer and the request bodies under test are the production ones. That is the
  * point: `approval_scope` has to be asserted on the wire, not on a spy.
  */
 
 import { QueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
 import {
   act,
   cleanup,
@@ -18,41 +18,49 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { STOPPED_PLACEHOLDER } from "@/components/chat/Composer";
+import { CommandPalette } from "@/components/overlays";
 import { useGlobalKeys } from "@/components/shell";
 import { clearConfirmationsOver } from "@/lib/confirmations-over";
-import { resetConnection } from "@/lib/connection";
+import { resetConnection, setStopIntent } from "@/lib/connection";
 import { daemonEvents, type ServerEvent } from "@/lib/events";
+import { fixtureHost } from "@/lib/host/fixture";
 import { qk } from "@/lib/query-keys";
 import { QueryProvider } from "@/lib/query-provider";
 import { revealLabel } from "@/lib/reveal";
 import { useConfirmationStore } from "@/stores/confirmation";
-import { useProjectStore } from "@/stores/project";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useSessionSelection } from "@/stores/session";
 import { useUiStore } from "@/stores/ui";
 
 import ChatView from "./ChatView";
 import { FIRST_RUN_ACTION, FIRST_RUN_TITLE } from "./first-run";
+import { useDraft } from "./draft-store";
 import { useResolutions } from "./resolution-store";
 import type { WorkPaneRenderer } from "./WorkPaneSlot";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => ({
+beforeEach(() => {
+  fixtureHost!.answerConnection({
     baseUrl: "http://127.0.0.1:9999",
     token: "test-token",
     instanceId: "7f3a1122",
-  })),
-}));
+  });
+});
 
 type Listener = (event: { data?: unknown }) => void;
 
 class FakeEventSource {
+  readonly url: string;
   static instances: FakeEventSource[] = [];
   private readonly listeners = new Map<string, Listener[]>();
   closed = false;
 
-  constructor(readonly url: string) {
+  constructor(url: string) {
+    this.url = url;
     FakeEventSource.instances.push(this);
   }
 
@@ -325,15 +333,16 @@ function installEventBus() {
 const initialUi = useUiStore.getState();
 
 /**
- * The Enter/Escape confirmation rungs live in `useGlobalKeys` at the app root
- * (§4.5) and read the confirmation this view publishes, so the harness mounts
- * that one listener alongside the view.
+ * The Escape ladder's deny rung lives in `useGlobalKeys` at the app root
+ * (§4.5) and reads the confirmation this view publishes, so the harness mounts
+ * that one listener alongside the view. No window binding answers Enter: it
+ * approves only from a focused Approve (N-GUI-3).
  */
 function KeyLadder() {
   const pending = useConfirmationStore((s) => s.pending);
   useGlobalKeys({
     blocked: pending !== null,
-    onApprove: pending?.approve,
+    requestId: pending?.requestId ?? null,
     onDeny: pending?.deny,
   });
   return null;
@@ -527,10 +536,23 @@ beforeEach(() => {
   // P2's rows outlive the component on purpose, so they have to be cleared
   // between tests the way the other window-lifetime stores are.
   useResolutions.getState().clear();
+  // N-GUI-2: the draft outlives the component too.
+  useDraft.getState().reset();
   // So does the record of prompts the daemon said are over (G1, Round G),
   // and these tests reuse request ids.
   clearConfirmationsOver();
-  useProjectStore.setState({ path: null });
+  useStoreScope.setState({
+    root: "/Users/dev/.openalpaca",
+    phase: "restored",
+    message: null,
+  });
+  useProjectStore.setState({
+    path: null,
+    choice: null,
+    starts: [],
+    deferred: null,
+    appChange: null,
+  });
   useSessionSelection.setState({ selectedId: null, selectedWorkspaceId: null });
   vi.stubGlobal("EventSource", FakeEventSource);
   installFetch();
@@ -898,9 +920,17 @@ describe("ChatView — tool confirmation (§3.14, §3.16a)", () => {
   });
 
   it("approves on Enter and denies on Escape while blocked (§4.5)", async () => {
+    const user = userEvent.setup();
     await block();
 
-    fireEvent.keyDown(window, { key: "Enter" });
+    // N-GUI-3: Enter approves only from a focused Approve — Tab from the
+    // approval box, which took the focus when the request arrived.
+    expect(
+      screen.getByRole("group", { name: "Pending approval" }),
+    ).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
     await waitFor(() => {
       const posted = requests.find((request) =>
         request.url.includes("/v1/chat/confirmations/req-1"),
@@ -919,6 +949,743 @@ describe("ChatView — tool confirmation (§3.14, §3.16a)", () => {
       );
       expect(posted?.body).toEqual({ approved: false });
     });
+  });
+});
+
+/**
+ * N-GUI-3: an approval takes the keyboard focus per request, never Approve,
+ * and Enter answers only from a focused Approve (Astra's decisions of
+ * 2026-12-01 under the owner's delegation; the owner's ruling of 2026-11-21).
+ * The box waits while the command palette is open or a field holds the
+ * focus, and a palette closed while a request waits gives the field it was
+ * opened from its focus back. Every answer goes to this file's fake daemon:
+ * no test makes a live approval.
+ */
+describe("ChatView — the approval box takes the focus, never Approve (N-GUI-3)", () => {
+  type User = ReturnType<typeof userEvent.setup>;
+
+  function approvalBox(): HTMLElement {
+    return screen.getByRole("group", { name: "Pending approval" });
+  }
+
+  /** Every answer posted to one request. */
+  function answersTo(id: string): RecordedRequest[] {
+    return requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        request.url.endsWith(`/v1/chat/confirmations/${id}`),
+    );
+  }
+
+  /** Every answer posted to any request. */
+  function answers(): RecordedRequest[] {
+    return requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        request.url.includes("/v1/chat/confirmations/"),
+    );
+  }
+
+  async function raise(
+    source: FakeEventSource,
+    requestId: string,
+    toolName = "shell_execute",
+  ): Promise<void> {
+    await act(async () => {
+      source.emit("confirmation_requested", {
+        request_id: requestId,
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+      });
+    });
+  }
+
+  /** The SSE frame and its WebSocket twin, as another window sees it too. */
+  async function raiseWithTwin(
+    source: FakeEventSource,
+    requestId: string,
+    toolName: string,
+  ): Promise<void> {
+    await act(async () => {
+      source.emit("confirmation_requested", {
+        request_id: requestId,
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+      });
+      emitServerEvent({
+        type: "tool_confirmation_requested",
+        request_id: requestId,
+        agent_id: "orchestrator",
+        tool_name: toolName,
+        tool_arguments: { command: "cargo tree -d" },
+        stream_id: null,
+        lane_key: "user:gui",
+        task_id: null,
+      });
+    });
+  }
+
+  /** Another window answered it. */
+  async function answeredElsewhere(
+    requestId: string,
+    toolName: string,
+  ): Promise<void> {
+    await act(async () => {
+      emitServerEvent({
+        type: "tool_confirmation_resolved",
+        request_id: requestId,
+        agent_id: "orchestrator",
+        tool_name: toolName,
+        outcome: "approved",
+        stream_id: null,
+        lane_key: "user:gui",
+        task_id: null,
+      });
+    });
+  }
+
+  /** A click on the page: the header's title, which nothing can focus. */
+  async function clickPage(user: User): Promise<void> {
+    await user.click(screen.getByRole("heading", { name: "Chat", level: 1 }));
+  }
+
+  /** The one conversation's rename field, opened and half typed. */
+  async function renameTyped(user: User): Promise<HTMLElement> {
+    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    const field = screen.getByLabelText("Conversation title");
+    await user.type(field, " notes");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    return field;
+  }
+
+  /** The view with the real command palette beside it, as `AppFrame` has. */
+  function renderWithPalette(): void {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryProvider client={client} connectEvents={false}>
+        <KeyLadder />
+        <ChatView />
+        <CommandPalette />
+      </QueryProvider>,
+    );
+  }
+
+  /** ⌘K by the window's key ladder; the palette focuses its own input. */
+  function openPalette(): void {
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByRole("combobox")).toHaveFocus();
+  }
+
+  function focusIsInPalette(): void {
+    expect(
+      screen
+        .getByRole("dialog", { name: "Command palette" })
+        .contains(document.activeElement),
+    ).toBe(true);
+  }
+
+  async function twoPending(): Promise<FakeEventSource> {
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1", "shell_execute");
+    await raise(source, "req-2", "artifact_write");
+    return source;
+  }
+
+  /** Two pending; Tab to Approve and Enter answer the first. */
+  async function approveTheFirstOfTwo(user: User): Promise<HTMLElement> {
+    await twoPending();
+    const first = approvalBox();
+    expect(first).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    return first;
+  }
+
+  it("focuses the approval box, not Approve, when a request arrives", async () => {
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+
+    expect(approvalBox()).toHaveFocus();
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("takes the focus from the message field when the first request arrives", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    await user.click(screen.getByLabelText("Message"));
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+
+    await raise(source, "req-1");
+    // The block removed the field ("prior control gone").
+    expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("does nothing on Enter with the box focused", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    expect(approvalBox()).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(screen.getByText(eyebrow("shell_execute"))).toBeInTheDocument();
+  });
+
+  it("approves the request at the head once from Tab and Enter, oldest first", async () => {
+    const user = userEvent.setup();
+    await twoPending();
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Approve/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: true });
+    await settleSnapshot();
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(answersTo("req-2")).toHaveLength(0);
+  });
+
+  it("moves the focus to the next request's box after an approval", async () => {
+    const user = userEvent.setup();
+    const first = await approveTheFirstOfTwo(user);
+
+    const next = approvalBox();
+    expect(next).not.toBe(first);
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("ignores a stray Enter after the first approval", async () => {
+    const user = userEvent.setup();
+    await approveTheFirstOfTwo(user);
+
+    await user.keyboard("{Enter}");
+    await settleSnapshot();
+    expect(answersTo("req-2")).toHaveLength(0);
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(
+      screen.getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps Escape's deny with the box focused", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    expect(approvalBox()).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answersTo("req-1")).toHaveLength(1));
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: false });
+  });
+
+  it("keeps the focus where it is when the head does not change", async () => {
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    const box = approvalBox();
+    expect(box).toHaveFocus();
+
+    let focusins = 0;
+    const count = (): void => {
+      focusins += 1;
+    };
+    document.addEventListener("focusin", count);
+    try {
+      await raise(source, "req-2", "artifact_write");
+      await waitFor(() =>
+        expect(useConfirmationStore.getState().pending?.count).toBe(2),
+      );
+      expect(document.activeElement).toBe(box);
+      expect(approvalBox()).toBe(box);
+      expect(focusins).toBe(0);
+    } finally {
+      document.removeEventListener("focusin", count);
+    }
+  });
+
+  it("waits while the rename field holds the focus, and takes it when the field is left for the page", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("keeps waiting through a window switch away and back to the field", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+
+    // The window loses the focus and gets it back; the field stays the
+    // active element throughout (the browser's order).
+    fireEvent.focusOut(field, { relatedTarget: null });
+    fireEvent.focusIn(field);
+    expect(field).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("keeps waiting through an IME composition, and its end alone moves nothing", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+
+    fireEvent.compositionStart(field);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(approvalBox()).not.toHaveFocus();
+
+    fireEvent.compositionEnd(field);
+    expect(field).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    // A blur in the middle of a composition is a way out like any other.
+    fireEvent.compositionStart(field);
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    fireEvent.compositionEnd(field);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("leaves a deliberate Tab elsewhere alone, and does not take the focus later", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+
+    await user.tab();
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Rename" }),
+    );
+    expect(approvalBox()).not.toHaveFocus();
+
+    await clickPage(user);
+    expect(document.activeElement).toBe(document.body);
+    expect(approvalBox()).not.toHaveFocus();
+  });
+
+  it("waits while the command palette is open, and takes the focus once it has closed", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    openPalette();
+
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("gives the focus back to the rename field when the palette closes while a request waits", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(approvalBox()).not.toHaveFocus();
+
+    // The wait was kept there.
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+  });
+
+  it("gives nothing back when the palette closes with no request waiting", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    await sendMessage("run the audit");
+    await renameTyped(user);
+    openPalette();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.getByLabelText("Conversation title")).toHaveValue(
+      "Connector audit notes",
+    );
+  });
+
+  it("gives the box the focus back when the palette closes after it was opened from the box", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    await raise(source, "req-1");
+    const box = approvalBox();
+    expect(box).toHaveFocus();
+    openPalette();
+
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(document.activeElement).toBe(box);
+    expect(screen.getByRole("button", { name: /Approve/ })).not.toHaveFocus();
+  });
+
+  it("gives the request's box, and only it, the focus when the message field the palette was opened from is gone", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    await user.click(screen.getByLabelText("Message"));
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+    openPalette();
+
+    // The block removes the message field the palette was opened from.
+    await raise(source, "req-1");
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+    expect(document.activeElement).toBe(approvalBox());
+    expect(document.activeElement?.tagName).not.toBe("BUTTON");
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("keeps the destination a palette command navigated to", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+
+    await user.type(screen.getByRole("combobox"), "work");
+    expect(
+      screen.getByRole("option", { name: /Work — all runs/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+
+    expect(useUiStore.getState().view).toBe("work");
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(field).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("leaves a control the person focused while the palette was open alone", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+
+    // A keyboard-like focus: the dialog has no focus trap.
+    const startFresh = screen.getByRole("button", { name: "Start fresh" });
+    act(() => startFresh.focus());
+    expect(startFresh).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(startFresh);
+    expect(field).not.toHaveFocus();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("focuses the new head's box, never the old one's, when the head changes while the palette is open", async () => {
+    const user = userEvent.setup();
+    renderWithPalette();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    const first = approvalBox();
+    expect(first).toHaveFocus();
+    openPalette();
+
+    await answeredElsewhere("req-1", "shell_execute");
+    await user.keyboard("{Escape}");
+    await settleSnapshot();
+
+    const next = approvalBox();
+    expect(next).toHaveFocus();
+    expect(next).not.toBe(first);
+    expect(first.isConnected).toBe(false);
+    expect(
+      within(next).getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(document.activeElement?.tagName).not.toBe("BUTTON");
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("ignores repeated Enter after the palette closes, and gives the rename field back only on the release", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    const dense = useUiStore.getState().dense;
+    openPalette();
+    await raise(source, "req-1");
+
+    await user.type(screen.getByRole("combobox"), "compact");
+    expect(
+      screen.getByRole("option", { name: /Toggle compact density/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    // Three keydowns (two of them repeats), then one release.
+    await user.keyboard("{Enter>3/}");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useUiStore.getState().dense).toBe(!dense);
+    // No repeat reached the field: the rename is still open, unsubmitted.
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    await user.keyboard("{Enter}{Enter}{Enter}");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    expect(screen.getByText(eyebrow("shell_execute"))).toBeInTheDocument();
+  });
+
+  it("gives a waiting focus to the new head when the first is answered elsewhere", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    const field = await renameTyped(user);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    expect(field).toHaveFocus();
+
+    await answeredElsewhere("req-1", "shell_execute");
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(field).toHaveFocus();
+
+    await clickPage(user);
+    expect(approvalBox()).toHaveFocus();
+    expect(
+      within(approvalBox()).getByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+  });
+
+  it("takes the focus when the rename it waited on is submitted", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+
+    // Enter submits the one-input form; the field unmounts with no blur.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(approvalBox()).toHaveFocus());
+    expect(screen.queryByLabelText("Conversation title")).toBeNull();
+  });
+
+  it("leaves a deliberately focused sidebar button alone when a request arrives", async () => {
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    const source = await sendMessage("run the audit");
+    expect(document.activeElement).toBe(document.body);
+    // A keyboard-like focus (a mouse click on a button does not focus it in
+    // WebKit).
+    const rename = await screen.findByRole("button", { name: "Rename" });
+    act(() => rename.focus());
+    expect(rename).toHaveFocus();
+
+    await raise(source, "req-1");
+    expect(rename).toHaveFocus();
+    expect(approvalBox()).not.toHaveFocus();
+  });
+
+  it("takes one action per Escape: closes the palette, then cancels the rename, then denies", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    // The first press closes the palette; the rename comes back as typed.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(answers()).toHaveLength(0);
+
+    // The second, in the field, only cancels the rename.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Conversation title")).toBeNull();
+    expect(screen.queryByText("Connector audit notes")).toBeNull();
+    expect(screen.getAllByText("Connector audit").length).toBeGreaterThan(0);
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    // The input is gone, so the request's box — never a button — has it.
+    await waitFor(() => expect(approvalBox()).toHaveFocus());
+
+    // The third, fresh and unhandled, denies that request once.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answers()).toHaveLength(1));
+    expect(answersTo("req-1")).toHaveLength(1);
+    expect(answersTo("req-1")[0]?.body).toEqual({ approved: false });
+  });
+
+  it("lets a held Escape close the palette and nothing more, and a repeat in the restored field does nothing", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    openPalette();
+    await raise(source, "req-1");
+    focusIsInPalette();
+
+    // Three keydowns (two of them repeats), then one release.
+    await user.keyboard("{Escape>3/}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Connector audit notes");
+    expect(answers()).toHaveLength(0);
+
+    // A repeat landing in the restored field, as when the release wait
+    // ends under a still-held Escape.
+    fireEvent.keyDown(field, { key: "Escape", repeat: true });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("leaves an input method's Escape with it, in the rename field and in the palette", async () => {
+    const user = userEvent.setup();
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderWithPalette();
+    const source = await sendMessage("run the audit");
+    const field = await renameTyped(user);
+    await raise(source, "req-1");
+    expect(field).toHaveFocus();
+
+    fireEvent.compositionStart(field);
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue("Connector audit notes");
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+    fireEvent.compositionEnd(field);
+
+    openPalette();
+    const combobox = screen.getByRole("combobox");
+    fireEvent.keyDown(combobox, { key: "Escape", isComposing: true });
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(combobox, { key: "Escape", keyCode: 229 });
+    expect(
+      screen.getByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await settleSnapshot();
+    expect(field).toHaveFocus();
+    expect(answers()).toHaveLength(0);
+  });
+
+  it("denies neither request when the oldest changed after the Escape read it, and a fresh Escape denies the new oldest once", async () => {
+    const user = userEvent.setup();
+    renderChat();
+    const source = await sendMessage("tidy both projects");
+    expect(document.activeElement).toBe(document.body);
+    await raiseWithTwin(source, "req-1", "shell_execute");
+    await raiseWithTwin(source, "req-2", "artifact_write");
+    expect(approvalBox()).toHaveFocus();
+    // The pair the window's listener holds while the next head is drawn.
+    const held = useConfirmationStore.getState().pending;
+    expect(held?.requestId).toBe("req-1");
+
+    await answeredElsewhere("req-1", "shell_execute");
+    expect(
+      await screen.findByText("artifact_write is waiting on you"),
+    ).toBeInTheDocument();
+    expect(useConfirmationStore.getState().pending?.requestId).toBe("req-2");
+
+    // In jsdom `act` flushes the publish before any key can land, so the
+    // stale listener's call is made directly, as it would be in that moment.
+    act(() => held?.deny("req-1"));
+    await settleSnapshot();
+    expect(answers()).toHaveLength(0);
+
+    expect(approvalBox()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answersTo("req-2")).toHaveLength(1));
+    expect(answersTo("req-2")[0]?.body).toEqual({ approved: false });
+    expect(answersTo("req-1")).toHaveLength(0);
   });
 });
 
@@ -2143,6 +2910,40 @@ describe("ChatView — a confirmation whose tool reported first (G6)", () => {
     expect(
       await screen.findByText(
         "artifact_write approved · failed after 9.0s, the agent continued without it.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  /**
+   * TIMEOUT-ONE-CLOCK: a call the sandbox's clock cut is a failed tool run
+   * with the reason `timeout`, so the approved row settles, saying so —
+   * where a cut used to leave it "waiting for the tool to run…" for good.
+   */
+  it("settles a card whose tool the sandbox cut, saying it timed out", async () => {
+    renderChat();
+    const source = await sendMessage("write the notes");
+    await raiseMainLoopCard(source);
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
+    expect(
+      await screen.findByText(/artifact_write approved · waiting/),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      emitServerEvent({
+        type: "tool_executed",
+        agent_id: "orchestrator",
+        tool_name: "artifact_write",
+        success: false,
+        duration_ms: 120000,
+        task_id: null,
+        reason: "timeout",
+      });
+    });
+
+    expect(
+      await screen.findByText(
+        "artifact_write approved · timed out after 2m 00s, the agent continued without it.",
       ),
     ).toBeInTheDocument();
   });
@@ -4907,12 +5708,14 @@ describe("ChatView — the conversation's continuity (design 11 §5, CQ-7)", () 
 
 describe("ChatView — a written file's Reveal in Finder (Round G, G4)", () => {
   afterEach(() => {
-    // `isTauri` is this block's own; `beforeEach` stubs the rest again.
+    // `beforeEach` stubs the transports again.
     vi.unstubAllGlobals();
   });
 
-  it("asks the shell for the path the artifact_written frame carried", async () => {
-    vi.stubGlobal("isTauri", true);
+  it("asks the daemon to reveal the file id the artifact_written frame carried", async () => {
+    fixtureHost!.setReveal(true);
+    const logTail = vi.spyOn(fixtureHost!, "readDaemonLogTail");
+    const stopWait = vi.spyOn(fixtureHost!, "awaitDaemonStopped");
     const path =
       "/Users/dev/.openalpaca/artifacts/loose/2026-10-02/01-pasta-night.md";
     renderChat();
@@ -4932,8 +5735,19 @@ describe("ChatView — a written file's Reveal in Finder (Round G, G4)", () => {
     fireEvent.click(await screen.findByRole("button", { name: revealLabel() }));
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("reveal_path", { path }),
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" && r.url.endsWith("/v1/files/art-9/reveal"),
+        ),
+      ).toBe(true),
     );
+    // The shell is asked for the connection only: the host has no reveal
+    // command, and no other command, dialog or window of it was used.
+    expect(logTail).not.toHaveBeenCalled();
+    expect(stopWait).not.toHaveBeenCalled();
+    expect(fixtureHost!.dialog).toBeNull();
+    expect(fixtureHost!.window).toBeNull();
   });
 });
 
@@ -4983,5 +5797,883 @@ describe("ChatView — a file written into the project (storage design §13)", (
 
     expect(await screen.findByText("v1")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open" })).toBeInTheDocument();
+  });
+});
+
+/**
+ * What the chat hooks read from the render that is on screen: the lane the
+ * socket filter compares against, the stream a turn's own prompt names, the
+ * record that keeps a retired card retired, the run that keeps a workflow's
+ * card past its turn, and the continued-from line through the next turn. Each
+ * is read by a listener or an effect, so a stale read would not show until the
+ * moment these drive.
+ */
+describe("ChatView — reads from the latest render", () => {
+  /** A prompt as the socket carries it; overrides name the case. */
+  function prompt(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      type: "tool_confirmation_requested",
+      request_id: "req-1",
+      agent_id: "lead_agent",
+      tool_name: "file_write",
+      tool_arguments: { path: "notes.md" },
+      stream_id: null,
+      lane_key: null,
+      task_id: null,
+      ...overrides,
+    };
+  }
+
+  /** The same prompt as `GET /v1/chat/confirmations` lists it. */
+  function snapshotRow(overrides: Record<string, unknown>) {
+    return {
+      request_id: "req-1",
+      tool_name: "file_write",
+      tool_arguments: { path: "notes.md" },
+      task_id: null,
+      agent_id: "lead_agent",
+      lane_key: null,
+      raised_at: "2026-09-18T17:10:05+00:00",
+      ...overrides,
+    };
+  }
+
+  it("cards this lane's own prompt once the lane is known", async () => {
+    historyReply = () =>
+      json({
+        messages: [
+          {
+            id: 1,
+            lane_key: "user:gui",
+            role: "user",
+            content: "earlier turn",
+            created_at: "2026-09-05T13:00:00Z",
+            artifacts: [],
+            task_id: null,
+          },
+        ],
+        total: 1,
+        lane_key: "user:gui",
+        session_id: "sess-1",
+      });
+    renderChat();
+    await screen.findByText("earlier turn");
+
+    // Neither this window's stream nor a run it started: only the lane says
+    // it is this conversation's.
+    await act(async () => {
+      emitServerEvent(
+        prompt({ request_id: "req-own-lane", lane_key: "user:gui" }),
+      );
+    });
+
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+    expect(useConfirmationStore.getState().pending).not.toBeNull();
+  });
+
+  it("cards this turn's own prompt by its stream, whatever lane it names", async () => {
+    renderChat();
+    const source = await sendMessage("write the notes");
+    expect(source.url).toContain("stream-1");
+
+    // The stream is the only thing that makes it this window's: the frame
+    // names another lane, no run this window started, and the stream is open.
+    await act(async () => {
+      emitServerEvent(
+        prompt({
+          request_id: "req-own-stream",
+          stream_id: "stream-1",
+          lane_key: "user:elsewhere",
+        }),
+      );
+    });
+
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+  });
+
+  it("does not bring back a retired card once the next snapshot has landed", async () => {
+    pendingConfirmationRows = [snapshotRow({ task_id: "run-1" })];
+    const client = renderChat();
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+
+    // The run moved past it: retired as an inference, not as the daemon's
+    // word, so only this view's own record keeps it from the next snapshot.
+    await act(async () => {
+      emitServerEvent({
+        type: "task_status",
+        task_id: "run-1",
+        title: "Notes",
+        status: "completed",
+        progress_current: null,
+        progress_total: null,
+        result_summary: "done",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(eyebrow("file_write"))).toBeNull(),
+    );
+
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await settleSnapshot();
+    await settleSnapshot();
+    expect(screen.queryByText(eyebrow("file_write"))).toBeNull();
+  });
+
+  it("leaves a workflow's card raised on this turn's stream up when the turn ends", async () => {
+    renderChat();
+    const source = await sendMessage("start the notes run");
+
+    pendingConfirmationRows = [
+      snapshotRow({ request_id: "req-run", task_id: "run-1" }),
+    ];
+    await act(async () => {
+      emitServerEvent(
+        prompt({
+          request_id: "req-run",
+          stream_id: "stream-1",
+          task_id: "run-1",
+        }),
+      );
+    });
+    expect(await screen.findByText(eyebrow("file_write"))).toBeInTheDocument();
+
+    // The turn ends; the card belongs to the run, which is still waiting.
+    await act(async () => {
+      source.emit("done", {
+        content: "Started the notes run.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 10,
+        tokens_out: 5,
+        duration_ms: 100,
+      });
+    });
+    expect(
+      await screen.findByText("Started the notes run."),
+    ).toBeInTheDocument();
+    await settleSnapshot();
+
+    expect(screen.getByText(eyebrow("file_write"))).toBeInTheDocument();
+  });
+
+  it("keeps what a turn continued from through the next turn, until its answer", async () => {
+    sessionRows = [
+      sessionRow({ id: "sess-live" }),
+      sessionRow({
+        id: "sess-prev",
+        status: "archived",
+        ended_at: "2026-09-28 11:00:00",
+      }),
+    ];
+    renderChat();
+    const first = await sendMessage("where were we?");
+    await act(async () => {
+      first.emit("done", {
+        content: "We were comparing hotels.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 10,
+        tokens_out: 5,
+        duration_ms: 100,
+        working_state_updated: false,
+        continued_from: { session_id: "sess-prev", topic: "Lisbon trip" },
+      });
+    });
+    const line = "Continuing from: Lisbon trip (ended 28 Sep)";
+    expect(await screen.findByText(line)).toBeInTheDocument();
+
+    chatSendReply = () => json({ stream_id: "stream-2", lane_key: "user:gui" });
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: "and the hotels?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
+    const second = FakeEventSource.instances[1];
+    if (second === undefined) throw new Error("no second stream opened");
+
+    // The second turn is streaming: the line is still the first answer's.
+    expect(screen.getByText(line)).toBeInTheDocument();
+
+    await act(async () => {
+      second.emit("done", {
+        content: "The one by the river.",
+        model: "claude-sonnet-4-6",
+        tokens_in: 4,
+        tokens_out: 3,
+        duration_ms: 50,
+        working_state_updated: false,
+        continued_from: null,
+      });
+    });
+    expect(
+      await screen.findByText("The one by the river."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
+/**
+ * N-GUI-1 (Astra's decisions of 2026-12-01 under the owner's delegation):
+ * Send waits while the window first reads which store the daemon serves; a
+ * read that fails is said in one line and messages go with no project; a
+ * chat started in that moment keeps the routing it started with, and the
+ * store's saved project is the default for the next New chat only. The scope
+ * and the stores are driven through their own actions in each test.
+ */
+describe("ChatView — the served store (N-GUI-1)", () => {
+  const ROOT = "/Users/dev/.openalpaca";
+  const KEY = scopedKey(PROJECT_STORAGE_KEY, ROOT);
+  const SAVED = JSON.stringify({ root: "/Users/dev/openalpaca", id: "id-o" });
+
+  afterEach(() => {
+    localStorage.removeItem(KEY);
+    setStopIntent(null);
+  });
+
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  function createPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/sessions",
+    );
+  }
+
+  it("sends nothing while the store is not yet known, then sends once it is", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+
+    fireEvent.change(box, { target: { value: "hello" } });
+    expect(box).toHaveValue("hello");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await settleSnapshot();
+    expect(chatPosts()).toHaveLength(0);
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("says in one line that the store could not be read, and sends with no project", async () => {
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    renderChat();
+    expect(
+      await screen.findAllByText(
+        "Could not read which store the daemon serves: boom. Its saved project and pins were not loaded.",
+      ),
+    ).toHaveLength(1);
+
+    await sendMessage("hello");
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+
+    act(() => setStopIntent("stopped_here"));
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "again" } });
+    expect(box).toHaveAttribute("placeholder", STOPPED_PLACEHOLDER);
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
+  it("ends the store line with one period when the read's message has its own", async () => {
+    useStoreScope.setState({
+      root: null,
+      phase: "failed",
+      message: "The daemon did not answer in time.",
+    });
+    renderChat();
+    expect(
+      await screen.findAllByText(
+        "Could not read which store the daemon serves: The daemon did not answer in time. Its saved project and pins were not loaded.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a chat it started with no project when the store comes back, and gives the store's project to the next new chat", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    // Hold the first `POST /v1/chat` (and only it) until the store is back.
+    const answered = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    let holding = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const answer = answered(input as RequestInfo, init);
+        if (
+          holding &&
+          (init?.method ?? "GET") === "POST" &&
+          new URL(String(input)).pathname === "/v1/chat"
+        ) {
+          holding = false;
+          await gate;
+        }
+        return answer;
+      }),
+    );
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    await act(async () => release());
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+    await act(async () => {
+      FakeEventSource.instances[0]?.emit("done", {
+        content: "done",
+        model: "claude-sonnet-4-6",
+        tokens_in: 1,
+        tokens_out: 1,
+        duration_ms: 10,
+      });
+    });
+
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(localStorage.getItem(KEY)).toBe(SAVED);
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(1));
+    expect(createPosts()[0]?.body).toEqual({
+      source: "gui",
+      workspace_path: "/Users/dev/openalpaca",
+    });
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca"),
+    );
+    fireEvent.change(box, { target: { value: "third" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(3));
+    expect(chatPosts()[2]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("a send in flight keeps the project it was submitted with", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await settleSnapshot();
+    // Hold the send between its submit and its request: the connection is
+    // read again, and that read waits.
+    act(() => resetConnection());
+    let land: (raw: unknown) => void = () => {};
+    fixtureHost!.answerOnce(
+      "ensureDaemonRunning",
+      () =>
+        new Promise((done) => {
+          land = done;
+        }),
+    );
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    act(() => useProjectStore.getState().setPath("/work/chosen"));
+    await act(async () =>
+      land({
+        baseUrl: "http://127.0.0.1:9999",
+        token: "test-token",
+        instanceId: "7f3a1122",
+      }),
+    );
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.headers.has("x-workspace-path")).toBe(false);
+  });
+
+  it("a refused New chat leaves the store's project waiting", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    renderChat();
+    await sendMessage("first");
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    const deferred = useProjectStore.getState().deferred;
+    expect(deferred?.project?.path).toBe("/Users/dev/openalpaca");
+
+    sessionWriteReply = () =>
+      new Response(
+        JSON.stringify({ error: { code: "INTERNAL", message: "no" } }),
+        { status: 500 },
+      );
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(1));
+    await settleSnapshot();
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(useProjectStore.getState().deferred).toBe(deferred);
+
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+
+    sessionWriteReply = () => json(sessionRow());
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(createPosts()).toHaveLength(2));
+    expect(createPosts()[1]?.body).toEqual({
+      source: "gui",
+      workspace_path: "/Users/dev/openalpaca",
+    });
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca"),
+    );
+  });
+
+  it("a message the daemon accepted keeps the chat's project when its reply stream cannot open", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    chatSendReply = () => {
+      // The daemon took the turn; the window then loses its connection and
+      // cannot read it again, so the stream cannot open.
+      resetConnection();
+      fixtureHost!.answer("ensureDaemonRunning", () =>
+        Promise.reject(new Error("daemon gone")),
+      );
+      return json({ stream_id: "stream-1", lane_key: "user:gui" });
+    };
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    await waitFor(() =>
+      expect(useDraft.getState().ops.map((op) => op.line)).toEqual([
+        "Accepted, but the reply connection failed",
+      ]),
+    );
+    // N-GUI-2: the daemon took the turn, so its text is not put back to be
+    // sent twice (Astra, decision j). Its line belongs to a connection that
+    // ended before the store was known, so this window does not draw it
+    // (an unverified origin is isolated, decision l).
+    expect(box).toHaveValue("");
+    expect(
+      screen.queryByText("Accepted, but the reply connection failed"),
+    ).toBeNull();
+
+    fixtureHost!.answerConnection({
+      baseUrl: "http://127.0.0.1:9999",
+      token: "test-token",
+      instanceId: "7f3a1122",
+    });
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBeNull();
+    expect(useProjectStore.getState().deferred?.project?.path).toBe(
+      "/Users/dev/openalpaca",
+    );
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.has("x-workspace-path")).toBe(false);
+  });
+
+  it("keeps a conversation picked while the store was unknown when the store comes back", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    sessionRows = [sessionRow({ id: "sess-live" })];
+    renderChat();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Connector audit/ }),
+    );
+    await waitFor(() =>
+      expect(useSessionSelection.getState().selectedId).toBe("sess-live"),
+    );
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca");
+    await settleSnapshot();
+    expect(useSessionSelection.getState().selectedId).toBe("sess-live");
+
+    await sendMessage("into the picked one");
+    expect(chatPosts()[0]?.body).toMatchObject({ session_id: "sess-live" });
+    expect(chatPosts()[0]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+
+  it("a refused message while the store cannot be read leaves the saved project to come back", async () => {
+    localStorage.setItem(KEY, SAVED);
+    useStoreScope.setState({ root: null, phase: "failed", message: "boom" });
+    chatSendReply = () =>
+      new Response(
+        JSON.stringify({ error: { code: "INTERNAL", message: "refused" } }),
+        { status: 500 },
+      );
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "first" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    await waitFor(() => expect(box).toHaveValue("first"));
+
+    // A steer to a running run is no start: it carries the run's own project.
+    act(() =>
+      useUiStore.setState({ steerTargetRunId: "run-1", composerMode: "steer" }),
+    );
+    fireEvent.change(box, { target: { value: "try the other branch" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(useUiStore.getState().steerTargetRunId).toBeNull(),
+    );
+
+    act(() => {
+      useStoreScope.getState().restore(ROOT);
+      useProjectStore.getState().restoreFor(ROOT);
+      useUiStore.getState().restorePinsFor(ROOT);
+    });
+    expect(useProjectStore.getState().path).toBe("/Users/dev/openalpaca");
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.headers.get("x-workspace-path")).toBe(
+      "/Users/dev/openalpaca",
+    );
+  });
+});
+
+/**
+ * N-GUI-2 — the draft lives above the view. The views are swapped, not
+ * stacked, so the chat view unmounts when the person looks at the Library;
+ * the text they were writing used to go with it.
+ */
+describe("ChatView — the draft outlives the view (N-GUI-2)", () => {
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  it("keeps the half-written text when the chat view is left and opened again", async () => {
+    renderChat();
+    fireEvent.change(await screen.findByLabelText("Message"), {
+      target: { value: "half written" },
+    });
+    cleanup();
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("half written");
+    expect(chatPosts()).toHaveLength(0);
+  });
+});
+
+/**
+ * N-GUI-2 — a chat send's outcome, at the daemon's dispatch boundary. Every
+ * daemon here is the fake transport; an answer is held back (`held`) so it
+ * can arrive after typing, after a file is added, or after the view is left.
+ */
+describe("ChatView — a send's outcome (N-GUI-2)", () => {
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  /** `POST /v1/chat` answers only when the test says so. */
+  function held(): { answer: (response: Response) => void } {
+    let answer!: (response: Response) => void;
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    chatSendReply = () => reply as unknown as Response;
+    return { answer: (response) => act(() => answer(response)) };
+  }
+
+  function refusal(): Response {
+    return new Response(
+      JSON.stringify({ error: { code: "BAD_REQUEST", message: "refused" } }),
+      { status: 400 },
+    );
+  }
+
+  async function readyChip(name: string): Promise<void> {
+    await pick(textFile(name));
+    await screen.findByLabelText("ready");
+  }
+
+  function type(text: string): void {
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: text },
+    });
+  }
+
+  function pressSend(): void {
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  }
+
+  it("keeps newer typing when a refusal comes late, and offers the refused text read-only to discard", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(box).toHaveValue("");
+
+    type("second");
+    send.answer(refusal());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(box).toHaveValue("second");
+    expect(screen.getByText(/You have an unsent draft\./)).toBeInTheDocument();
+    expect(screen.queryByText("first")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "View draft" }));
+    expect(screen.getByText("first")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Discard this draft" }));
+    expect(screen.getByText("first")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm discard" }));
+    expect(screen.queryByText("first")).toBeNull();
+    expect(screen.queryByText(/You have an unsent draft\./)).toBeNull();
+    expect(box).toHaveValue("second");
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("never puts back, or sends again, a message whose status is unknown", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await readyChip("notes.txt");
+    chatSendReply = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Send status unknown.",
+    );
+    expect(box).toHaveValue("");
+    // Its text and its file, read-only under its line; never called unsent.
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Remove notes.txt" }),
+    ).toBeNull();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+
+    // The next send carries neither the text nor the file.
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    type("again");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.body).toMatchObject({
+      content: "again",
+      attachments: [],
+    });
+  });
+
+  it("gives the text back when the request never left the window", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fixtureHost!.answer("ensureDaemonRunning", () =>
+      Promise.reject(new Error("daemon gone")),
+    );
+    act(() => resetConnection());
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() => expect(box).toHaveValue("hello"));
+    expect(chatPosts()).toHaveLength(0);
+    expect(screen.queryByText(/unsent draft|Send status unknown/)).toBeNull();
+  });
+
+  it("reads an answer it cannot read as a turn the daemon took", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    chatSendReply = () => new Response("not json", { status: 200 });
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Accepted, but the reply connection failed",
+    );
+    expect(box).toHaveValue("");
+    // The sent turn's row stays; nothing is kept as unsent.
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("takes the files out of the box at the press; one added meanwhile stays sendable, and a refusal returns the earlier one by name only", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await readyChip("x.txt");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.body).toMatchObject({
+      attachments: [{ file_id: "file-x.txt" }],
+    });
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+
+    await readyChip("y.txt");
+    send.answer(refusal());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(
+      screen.getByRole("button", { name: "Remove y.txt" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+    expect(screen.getByText("x.txt")).toBeInTheDocument();
+    // Adding y changed the box, so the text is kept read-only, not refilled.
+    expect(box).toHaveValue("");
+    expect(screen.getByText(/You have an unsent draft\./)).toBeInTheDocument();
+
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    type("next");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.body).toMatchObject({
+      attachments: [{ file_id: "file-y.txt" }],
+    });
+  });
+
+  it("puts a refused message's text back out of view, and its files by name, when the chat view was left before the answer", async () => {
+    renderChat();
+    await screen.findByLabelText("Message");
+    await readyChip("x.txt");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+
+    cleanup();
+    send.answer(refusal());
+    await act(async () => {});
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("first");
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(screen.getByText("x.txt")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+    expect(chatPosts()).toHaveLength(1);
+  });
+  it("keeps a message that never left the window read-only when its answer comes after the view was left", async () => {
+    renderChat();
+    await screen.findByLabelText("Message");
+    let fail!: (error: Error) => void;
+    fixtureHost!.answer(
+      "ensureDaemonRunning",
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    act(() => resetConnection());
+    type("first");
+    pressSend();
+
+    cleanup();
+    await act(async () => fail(new Error("daemon gone")));
+    fixtureHost!.answerConnection({
+      baseUrl: "http://127.0.0.1:9999",
+      token: "test-token",
+      instanceId: "7f3a1122",
+    });
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("");
+    expect(
+      await screen.findByText(/You have an unsent draft\./),
+    ).toBeInTheDocument();
+    expect(chatPosts()).toHaveLength(0);
+  });
+
+  it("does not double the row of an accepted turn whose reply failed once history holds it", async () => {
+    const client = renderChat();
+    await screen.findByLabelText("Message");
+    chatSendReply = () => new Response("not json", { status: 200 });
+    type("hello");
+    pressSend();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Accepted, but the reply connection failed",
+    );
+    expect(screen.getAllByText("hello")).toHaveLength(1);
+
+    historyReply = () =>
+      json({
+        messages: [
+          {
+            id: 1,
+            lane_key: "user:gui",
+            role: "user",
+            content: "hello",
+            created_at: "2026-12-04T10:00:00Z",
+            artifacts: [],
+            task_id: null,
+          },
+        ],
+        total: 1,
+        lane_key: "user:gui",
+        session_id: null,
+      });
+    const before = requests.filter((r) =>
+      r.url.includes("/v1/chat/history"),
+    ).length;
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(
+        requests.filter((r) => r.url.includes("/v1/chat/history")).length,
+      ).toBeGreaterThan(before),
+    );
+    await act(async () => {});
+    expect(screen.getAllByText("hello")).toHaveLength(1);
   });
 });

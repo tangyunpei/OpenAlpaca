@@ -217,6 +217,60 @@ describe("SessionSidebar — the write verbs", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps a rename's Escape to itself, and the title it had comes back", () => {
+    const onRename = vi.fn();
+    renderSidebar({ sessions: [session()], onRename });
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const field = screen.getByLabelText("Conversation title");
+    fireEvent.change(field, { target: { value: "Connector audit v2" } });
+
+    // The window's key ladder listens there; this Escape must not reach it.
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    try {
+      fireEvent.keyDown(field, { key: "Escape" });
+    } finally {
+      window.removeEventListener("keydown", reached);
+    }
+
+    expect(
+      screen.queryByLabelText("Conversation title"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Connector audit")).toBeInTheDocument();
+    expect(screen.queryByText("Connector audit v2")).toBeNull();
+    expect(onRename).not.toHaveBeenCalled();
+    expect(reached).not.toHaveBeenCalled();
+  });
+
+  it("leaves the rename open on a held Escape's repeats and on an input method's Escape", () => {
+    const onRename = vi.fn();
+    renderSidebar({ sessions: [session()], onRename });
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const field = screen.getByLabelText("Conversation title");
+    fireEvent.change(field, { target: { value: "Connector audit v2" } });
+
+    fireEvent.keyDown(field, { key: "Escape", repeat: true });
+    expect(screen.getByLabelText("Conversation title")).toHaveValue(
+      "Connector audit v2",
+    );
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    expect(screen.getByLabelText("Conversation title")).toHaveValue(
+      "Connector audit v2",
+    );
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+    expect(screen.getByLabelText("Conversation title")).toHaveValue(
+      "Connector audit v2",
+    );
+    expect(onRename).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(
+      screen.queryByLabelText("Conversation title"),
+    ).not.toBeInTheDocument();
+  });
+
   it("archives only what is still live", () => {
     const onArchive = vi.fn();
     renderSidebar({

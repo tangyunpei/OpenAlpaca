@@ -4,8 +4,9 @@
  * The export leaves `⌘N`, `⌘⇧S`, `⌘1–3`, `⌘⇧D` and `⌘,` as decoration; the spec
  * says to make them real. They are bound here rather than in `useGlobalKeys`
  * because the catalogue is what defines them — a command with no matcher (the
- * `Approve` row, whose `↵` `useGlobalKeys` already owns) is skipped, so the two
- * listeners can never both claim a key.
+ * `Approve` row, whose `↵` is the palette list's own key, not a window
+ * binding) is skipped, so no shortcut can approve and the two listeners can
+ * never both claim a key.
  *
  * Mount this **once**, at the app root. The listener sits on `window`, so it
  * fires with the palette's own input focused too — the palette does not (and

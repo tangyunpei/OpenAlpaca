@@ -14,8 +14,13 @@
  * §5.6 records that every shortcut except ⌘K is display-only in the export and
  * says to wire them for real. `Shortcut` is therefore a real matcher, not a
  * string: `useCommandShortcuts` binds it. The one exception is `Approve`, whose
- * `↵` is already bound globally by `useGlobalKeys` — it carries a display label
- * and no matcher, so the two bindings cannot fight over the same key.
+ * `↵` is the palette list's own key (Enter runs the highlighted row), not a
+ * window binding — it carries a display label and no matcher, so no shortcut
+ * can approve (N-GUI-3).
+ *
+ * A row's target is part of its id — `approve.<request id>`,
+ * `steer.<run id>`, `find.<artifact id>` — so the palette's highlight, which
+ * belongs to a row by its id, goes when the row's target goes.
  */
 
 import { oldestOfPending } from "@/lib/confirmation-queue";
@@ -92,6 +97,8 @@ export interface CommandCatalogInput {
     hidden: number;
     /** How many prompts are pending: the row answers the oldest. */
     count: number;
+    /** The request the row is drawn for: part of its identity. */
+    requestId: string;
     approve: () => void;
   } | null;
   goChat: () => void;
@@ -122,7 +129,7 @@ export function buildCommands(input: CommandCatalogInput): Command[] {
   const run = input.activeRun;
   if (run !== null) {
     commands.push({
-      id: "steer.active",
+      id: `steer.${run.id}`,
       group: "Steer",
       label: `Steer ${run.title}`,
       shortcut: { key: "s", meta: true, shift: true },
@@ -133,7 +140,7 @@ export function buildCommands(input: CommandCatalogInput): Command[] {
   const pending = input.pendingConfirmation;
   if (pending !== null) {
     commands.push({
-      id: "approve.pending",
+      id: `approve.${pending.requestId}`,
       group: "Approve",
       // The row approves, so it names the tool as the card does, and it
       // shows the name alone: the whole request's count, and where it is
@@ -146,8 +153,9 @@ export function buildCommands(input: CommandCatalogInput): Command[] {
       ]
         .filter((part) => part !== null)
         .join(" · "),
-      // Enter is already the global approve binding (§4.5); drawing it here
-      // documents the key without claiming a second owner for it.
+      // `↵` is the palette list's own key: Enter runs the highlighted row.
+      // No window binding approves, and the row carries no matcher, so no
+      // shortcut can approve either (N-GUI-3).
       shortcutLabel: "↵",
       run: pending.approve,
     });

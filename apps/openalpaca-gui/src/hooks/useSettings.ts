@@ -1,6 +1,7 @@
 /** Settings → Models & keys. */
 
 import {
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
@@ -40,11 +41,19 @@ import type {
 } from "@/lib/api/types";
 import { qk } from "@/lib/query-keys";
 
-export function useLlmSettings(): UseQueryResult<LlmSettingsResponse> {
-  return useQuery({
+/**
+ * `GET /v1/settings/llm` — the one definition, so the provider toggle's cache
+ * reads and writes are typed by the key they use.
+ */
+function llmSettingsOptions() {
+  return queryOptions({
     queryKey: qk.settings.llm(),
     queryFn: ({ signal }) => getLlmSettings(signal),
   });
+}
+
+export function useLlmSettings(): UseQueryResult<LlmSettingsResponse> {
+  return useQuery(llmSettingsOptions());
 }
 
 export function useKeyStatus(): UseQueryResult<KeyStatusMap> {
@@ -79,12 +88,20 @@ export function useCliBackends(): UseQueryResult<CliBackendStatus[]> {
   });
 }
 
-export function useModels(): UseQueryResult<ModelEntry[]> {
-  return useQuery({
+/**
+ * `GET /v1/models` — the one definition, so the refresh's cache write is
+ * typed by the key it writes under.
+ */
+function modelsListOptions() {
+  return queryOptions({
     queryKey: qk.models.list(),
     queryFn: ({ signal }) => listModels(signal),
     staleTime: 5 * 60_000,
   });
+}
+
+export function useModels(): UseQueryResult<ModelEntry[]> {
+  return useQuery(modelsListOptions());
 }
 
 function useSettingsMutation<TData, TVariables>(
@@ -193,12 +210,10 @@ export function useSetProviderEnabled(): UseMutationResult<
       setProviderEnabled(provider, enabled),
     onMutate: async ({ provider, enabled }) => {
       await client.cancelQueries({ queryKey: qk.settings.llm() });
-      const previous = client.getQueryData<LlmSettingsResponse>(
-        qk.settings.llm(),
-      );
+      const previous = client.getQueryData(llmSettingsOptions().queryKey);
       if (previous !== undefined) {
         client.setQueryData(
-          qk.settings.llm(),
+          llmSettingsOptions().queryKey,
           withProviderEnabled(previous, provider, enabled),
         );
       }
@@ -206,7 +221,7 @@ export function useSetProviderEnabled(): UseMutationResult<
     },
     onError: (_error, _input, context) => {
       if (context?.previous !== undefined)
-        client.setQueryData(qk.settings.llm(), context.previous);
+        client.setQueryData(llmSettingsOptions().queryKey, context.previous);
     },
     onSettled: () => {
       void client.invalidateQueries({ queryKey: qk.settings.all() });
@@ -249,7 +264,7 @@ export function useRefreshModels(): UseMutationResult<
   return useMutation({
     mutationFn: () => refreshModels(),
     onSuccess: (models) => {
-      client.setQueryData(qk.models.list(), models);
+      client.setQueryData(modelsListOptions().queryKey, models);
     },
     // A refresh can discover the first model this install can route — which
     // changes `GET /v1/status`'s answer and nothing else this client holds

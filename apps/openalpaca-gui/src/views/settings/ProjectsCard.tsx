@@ -24,6 +24,12 @@
  * memory partition could be dropped, or the folder could not be removed, or
  * was already gone — the answer does not say which), in which case the
  * window keeps the project and the toast says to delete its data again.
+ *
+ * N-GUI-1: the window follows through the project store's `followProject`,
+ * and both actions also follow a project held aside for the next new chat
+ * (`followDeferred`), so a re-pointed one moves and a deleted one is
+ * dropped. An action pressed while the served store is not yet known, and
+ * answered after the daemon was replaced in that moment, moves nothing.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -43,6 +49,7 @@ import {
 } from "@/hooks/useWorkspaces";
 import type { Project } from "@/lib/api/workspaces";
 import { useProjectStore } from "@/stores/project";
+import { watchReplacement } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import { pickDirectory } from "./AddExtensionForm";
@@ -200,7 +207,8 @@ function RepointFlow({ project, current, onClose }: FlowProps) {
   const counts = useWorkspace(project.root);
   const repoint = useRepointProject();
   const windowPath = useProjectStore((s) => s.path);
-  const setPath = useProjectStore((s) => s.setPath);
+  const followProject = useProjectStore((s) => s.followProject);
+  const followDeferred = useProjectStore((s) => s.followDeferred);
   const showToast = useUiStore((s) => s.showToast);
   const onScreen = useOnScreen();
   const [value, setValue] = useState("");
@@ -227,17 +235,25 @@ function RepointFlow({ project, current, onClose }: FlowProps) {
     if (read !== null && read.id !== project.id) return;
     setRefusal(null);
     const pathAtPress = windowPath;
+    const watch = watchReplacement();
     void repoint.mutateAsync({ from: project.root, to: target }).then(
       (result) => {
-        if (windowFollows(project, current, pathAtPress)) {
-          setPath(result.project.root, result.project.id);
+        watch?.stop();
+        if (watch?.replaced !== true) {
+          if (windowFollows(project, current, pathAtPress)) {
+            followProject(result.project.root, result.project.id);
+          }
+          followDeferred(project, result.project);
         }
         showToast(
           `Re-pointed to ${result.project.root}: ${rowsLine(result.moved)}.`,
         );
         if (onScreen.current) onClose();
       },
-      (error: Error) => setRefusal(error.message),
+      (error: Error) => {
+        watch?.stop();
+        setRefusal(error.message);
+      },
     );
   }
 
@@ -293,6 +309,7 @@ function DeleteFlow({ project, current, onClose }: FlowProps) {
   const apply = useDeleteProjectData();
   const windowPath = useProjectStore((s) => s.path);
   const setPath = useProjectStore((s) => s.setPath);
+  const followDeferred = useProjectStore((s) => s.followDeferred);
   const showToast = useUiStore((s) => s.showToast);
   const onScreen = useOnScreen();
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -312,15 +329,19 @@ function DeleteFlow({ project, current, onClose }: FlowProps) {
     if (plan.data?.project.id !== project.id) return;
     setRefusal(null);
     const pathAtPress = windowPath;
+    const watch = watchReplacement();
     void apply.mutateAsync({ path: project.root, dryRun: false }).then(
       (result) => {
+        watch?.stop();
         if (result.removed?.project_folder === false) {
           showToast(
             `OpenAlpaca could not finish removing the data of ${project.root}; run Delete data… again to finish.`,
           );
         } else {
-          const follows = windowFollows(project, current, pathAtPress);
+          const late = watch?.replaced === true;
+          const follows = !late && windowFollows(project, current, pathAtPress);
           if (follows) setPath(null);
+          if (!late) followDeferred(project, null);
           showToast(
             follows
               ? `Deleted the data of ${project.root}. This window has no project now.`
@@ -329,7 +350,10 @@ function DeleteFlow({ project, current, onClose }: FlowProps) {
         }
         if (onScreen.current) onClose();
       },
-      (error: Error) => setRefusal(error.message),
+      (error: Error) => {
+        watch?.stop();
+        setRefusal(error.message);
+      },
     );
   }
 

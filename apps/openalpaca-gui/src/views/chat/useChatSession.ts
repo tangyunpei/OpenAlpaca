@@ -47,7 +47,15 @@
  *     agent's run.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   ASSISTANT_NAME,
@@ -83,16 +91,34 @@ import { escapeHiddenLine } from "@/lib/hidden-chars";
 import { followupErrorMessage, type FollowupRecord } from "@/lib/api/followups";
 import { sessionErrorMessage } from "@/lib/api/sessions";
 import { steerErrorMessage, steerTask } from "@/lib/api/tasks";
-import type { ApprovalScope } from "@/lib/api/types";
+import type {
+  ApprovalScope,
+  AttachmentRef,
+  PendingConfirmation,
+} from "@/lib/api/types";
 import type { ContinuedFrom } from "@/lib/chat-stream";
 import { isConfirmationOver } from "@/lib/confirmations-over";
 import { ApiError } from "@/lib/http";
 import { isTerminalRunStatus } from "@/lib/query-client";
 import { useProjectStore, workspaceOption } from "@/stores/project";
 import { useSessionSelection } from "@/stores/session";
+import { useStoreScope } from "@/stores/store-scope";
 import { useUiStore, type ComposerMode } from "@/stores/ui";
 
+import {
+  canRefill,
+  currentOrigin,
+  showsAt,
+  useDraft,
+  type SendOp,
+} from "./draft-store";
 import { useResolutions } from "./resolution-store";
+import {
+  ACCEPTED_REPLY_FAILED,
+  classifySendFailure,
+  isAttachmentRefusal,
+  SEND_STATUS_UNKNOWN,
+} from "./send-outcome";
 import {
   buildTranscript,
   persistedLiveTurn,
@@ -112,7 +138,7 @@ import { useComposerAttachments } from "./useComposerAttachments";
  * One rule for both ways a prompt reaches this view — the live
  * `tool_confirmation_requested` frame and the `GET /v1/chat/confirmations`
  * snapshot S9 added — because accepting one is what blocks this composer and
- * arms Enter-approve, and answering a foreign run's prompt from here (with
+ * its approval box, and answering a foreign run's prompt from here (with
  * `Always allow`, worse) is exactly what the lane filter exists to prevent.
  *
  * Three things make a prompt this window's, in the order they are trusted: it
@@ -278,7 +304,14 @@ export interface ChatSession {
   setDraft: (value: string) => void;
   send: () => void;
   sending: boolean;
+  /** A steer's or a queued follow-up's refusal (a chat send's is `sendOps`). */
   sendError: string | null;
+  /**
+   * The chat sends that did not plainly succeed, made from where the box is
+   * now (N-GUI-2): each with its status line, and what was kept read-only.
+   */
+  sendOps: SendOp[];
+  discardSendOp: (id: number) => void;
 
   /**
    * The files this turn will carry (U5), in pick order.
@@ -316,9 +349,21 @@ export interface ChatSession {
   pendingPerCall: boolean;
   /** The run holding that confirmation — `null` when it cannot be resolved. */
   blockedRunId: string | null;
+  /**
+   * The request the composer's approval box answers — the oldest pending,
+   * the one `pendingToolName` names — or `null` when nothing is pending. The
+   * box is keyed by it, and the palette's `Approve` row is bound to it
+   * (N-GUI-3).
+   */
+  pendingRequestId: string | null;
   answering: boolean;
   approve: () => void;
   deny: () => void;
+  /**
+   * Escape's deny, bound to the request the keypress found: dispatched only
+   * while that request is still the oldest pending one.
+   */
+  denyRequest: (requestId: string) => void;
   alwaysAllow: () => void;
 
   /**
@@ -405,21 +450,6 @@ export function useChatSession(): ChatSession {
       ? historyTail
       : historyProbe;
 
-  /**
-   * The lane's confirmations, and nobody else's.
-   *
-   * `/v1/events` forwards every frame to every client, so a confirmation from
-   * a scheduled skill, a connector or a wake turn used to block this composer
-   * and arm Enter-approve — and an `entire_tool` answer from here would widen
-   * that foreign run for the rest of its session. Three things make a frame
-   * this view's, in the order they are trusted: it is this stream's own
-   * (`stream_id`), it belongs to a run this lane started (`task_id`), or its
-   * lane is this one. A `lane_key: null` frame is **kept**: `SandboxPolicy`
-   * carries a lane only on the main-loop policy, so every confirmation raised
-   * inside a workflow — this lane's own included — arrives with none, and
-   * dropping those would leave the GUI's background runs unanswerable.
-   */
-  const laneKeyRef = useRef<string | null>(null);
   /** Runs this client started, so a `task_status` frame can be reported. */
   const started = useRef(new Map<string, StartedRun>());
   /** `agent_id → { name, current_task_id }` — the only run mapping on the wire. */
@@ -443,11 +473,29 @@ export function useChatSession(): ChatSession {
    */
   const toolRuns = useRef<ToolRun[]>([]);
 
+  /**
+   * The lane's confirmations, and nobody else's.
+   *
+   * `/v1/events` forwards every frame to every client, so a confirmation from
+   * a scheduled skill, a connector or a wake turn used to block this composer
+   * and its approval box — and an `entire_tool` answer from here would widen
+   * that foreign run for the rest of its session. Three things make a frame
+   * this view's, in the order they are trusted: it is this stream's own
+   * (`stream_id`), it belongs to a run this lane started (`task_id`), or its
+   * lane is this one. A `lane_key: null` frame is **kept**: `SandboxPolicy`
+   * carries a lane only on the main-loop policy, so every confirmation raised
+   * inside a workflow — this lane's own included — arrives with none, and
+   * dropping those would leave the GUI's background runs unanswerable.
+   *
+   * `accepts` is called only from the socket listener `useChatStream`'s effect
+   * registers, never while rendering, so it reads `laneKey` (declared below)
+   * as the latest committed render has it.
+   */
   const stream = useChatStream({
     accepts: (event, streamId) =>
       confirmationBelongsHere(event, {
         streamId,
-        laneKey: laneKeyRef.current,
+        laneKey,
         startedHere: (taskId) => started.current.has(taskId),
       }),
   });
@@ -455,7 +503,6 @@ export function useChatSession(): ChatSession {
 
   /** The lane this session is on — `null` until its first turn has a key. */
   const laneKey = history.data?.lane_key ?? stream.state.laneKey;
-  laneKeyRef.current = laneKey;
 
   /** A frame from another lane is another lane's business. */
   const foreignLane = (frameLane: string | null): boolean =>
@@ -475,8 +522,15 @@ export function useChatSession(): ChatSession {
   const clearSteerTarget = useUiStore((s) => s.clearSteerTarget);
   const showToast = useUiStore((s) => s.showToast);
   // §4.7 item 2: the project the turn belongs to, sent as `x-workspace-path`.
-  // `null` (no project chosen) sends no header at all.
+  // `null` (no project chosen) sends no header at all. It is read at submit,
+  // so a send in flight keeps it. A chat turn or a queued follow-up sent
+  // before the window knows which store the daemon serves takes a start
+  // ticket (N-GUI-1): the chat keeps this routing when the store's saved
+  // project comes back late. A refusal withdraws the ticket; a steer takes
+  // none (it carries the run's own project).
   const projectPath = useProjectStore((s) => s.path);
+  const noteChatStarted = useProjectStore((s) => s.noteChatStarted);
+  const withdrawStart = useProjectStore((s) => s.withdrawStart);
 
   // An upload's bytes land in the project of the turn that will carry them
   // (D2): the resumed conversation's own when it has one, since R49 runs the
@@ -490,7 +544,31 @@ export function useChatSession(): ChatSession {
   /** Stable (`useCallback(…, [])`), so the session reset can depend on it. */
   const clearAttachments = attachments.clear;
 
-  const [draft, setDraft] = useState("");
+  // The one place the composer's text lives (N-GUI-2): above the view, so
+  // a look at another view keeps what was half written.
+  const draft = useDraft((s) => s.text);
+  const setDraft = useDraft((s) => s.setText);
+  const takeDraft = useDraft((s) => s.take);
+  const restoreDraft = useDraft((s) => s.restoreIfUntouched);
+  const recordSend = useDraft((s) => s.record);
+  const clearLinesAt = useDraft((s) => s.clearLinesAt);
+  const discardSendOp = useDraft((s) => s.discard);
+  const noteConversation = useDraft((s) => s.noteConversation);
+  const allSendOps = useDraft((s) => s.ops);
+  const generation = useDraft((s) => s.gen);
+  const shownConversation = useDraft((s) => s.shownConversation);
+  /**
+   * Whether this composer is still the one on screen: a send's answer can
+   * arrive after the view was left (Astra, o (5)).
+   */
+  const onScreen = useRef(true);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
+  const storeRoot = useStoreScope((s) => s.root);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -718,14 +796,33 @@ export function useChatSession(): ChatSession {
   // the data is still the pre-mount list.
   const pendingRows =
     snapshotAtMs >= mountedAtMs ? pendingConfirmations.data : undefined;
+  /** For `answer`, a handler: the effects below read through effect events. */
   const confirmationMetaRef = useRef(confirmationMeta);
   confirmationMetaRef.current = confirmationMeta;
   const adoptConfirmation = stream.adoptConfirmation;
   /** The cards on screen right now, for the handlers that retire them. */
   const shownConfirmations = stream.state.pendingConfirmations;
-  const shownConfirmationsRef = useRef(shownConfirmations);
-  shownConfirmationsRef.current = shownConfirmations;
   const dismissConfirmation = stream.dismissConfirmation;
+  /*
+   * What the two settling effects below read as the latest committed render
+   * has it, without listing it: they run at the moments their own deps name,
+   * as they always have.
+   */
+  const cardsOnScreen = useEffectEvent(() => shownConfirmations);
+  const metaFor = useEffectEvent(
+    (requestId: string): ConfirmationMeta | undefined =>
+      confirmationMeta[requestId],
+  );
+  const seedsHere = useEffectEvent(
+    (row: PendingConfirmation): boolean =>
+      confirmationMeta[row.request_id] === undefined &&
+      !isConfirmationOver(row.request_id) &&
+      confirmationBelongsHere(row, {
+        streamId: null,
+        laneKey,
+        startedHere: (taskId) => started.current.has(taskId),
+      }),
+  );
 
   /**
    * When this hook first *saw* each card, on its own clock (R2).
@@ -754,16 +851,7 @@ export function useChatSession(): ChatSession {
 
   useEffect(() => {
     if (pendingRows === undefined) return;
-    const fresh = pendingRows.filter(
-      (row) =>
-        confirmationMetaRef.current[row.request_id] === undefined &&
-        !isConfirmationOver(row.request_id) &&
-        confirmationBelongsHere(row, {
-          streamId: null,
-          laneKey: laneKeyRef.current,
-          startedHere: (taskId) => started.current.has(taskId),
-        }),
-    );
+    const fresh = pendingRows.filter((row) => seedsHere(row));
 
     // The other direction, and the one that unpauses the composer (T1): a
     // card whose id is no longer in the snapshot is one nobody can answer any
@@ -771,7 +859,7 @@ export function useChatSession(): ChatSession {
     // never rest on a single signal — a dropped frame, a socket that was down,
     // or an answer given from the CLI all land here instead.
     const stillPending = new Set(pendingRows.map((row) => row.request_id));
-    for (const card of shownConfirmationsRef.current) {
+    for (const card of cardsOnScreen()) {
       if (stillPending.has(card.request_id)) continue;
       // A prompt raised while this GET was in flight is legitimately missing
       // from its answer; only an absence older than the round trip is
@@ -834,7 +922,7 @@ export function useChatSession(): ChatSession {
    */
   useServerEvent(CONFIRM_RESOLVED_EVENTS, (event) => {
     if (event.type !== "tool_confirmation_resolved") return;
-    const shown = shownConfirmationsRef.current.find(
+    const shown = shownConfirmations.find(
       (card) => card.request_id === event.request_id,
     );
     // Not ours: the socket carries every lane's frames, and dismissing a card
@@ -888,13 +976,17 @@ export function useChatSession(): ChatSession {
   /**
    * Design 11 §5: each answered turn says what it continued from — the
    * previous conversation for a new conversation's first turns, `null`
-   * after — and the chat view's line follows the latest.
+   * after — and the chat view's line follows the latest. Adjusted while
+   * rendering: a new `done` sets it, and it stays through the next turn until
+   * that turn's `done` (or the conversation's switch) replaces it.
    */
   const doneResult = stream.state.phase === "done" ? stream.state.result : null;
-  useEffect(() => {
-    if (doneResult === null) return;
-    setContinuedFrom(doneResult.continued_from ?? null);
-  }, [doneResult]);
+  const [seenDone, setSeenDone] = useState(doneResult);
+  if (doneResult !== seenDone) {
+    setSeenDone(doneResult);
+    if (doneResult !== null)
+      setContinuedFrom(doneResult.continued_from ?? null);
+  }
 
   const replacedBy =
     persistedLiveTurn(stream.state, history.data?.messages ?? [])?.id ?? null;
@@ -912,9 +1004,9 @@ export function useChatSession(): ChatSession {
 
   useEffect(() => {
     if (!daemonEndedTurn || streamId === null) return;
-    for (const card of shownConfirmationsRef.current) {
+    for (const card of cardsOnScreen()) {
       if ((card.stream_id ?? null) !== streamId) continue;
-      const meta = confirmationMetaRef.current[card.request_id];
+      const meta = metaFor(card.request_id);
       if (meta !== undefined && meta.taskId !== null) continue;
       dismissConfirmation(card.request_id);
     }
@@ -931,6 +1023,7 @@ export function useChatSession(): ChatSession {
         toolName: event.tool_name,
         success: event.success,
         duration: formatDurationMs(event.duration_ms),
+        timedOut: event.reason === "timeout",
         atMs: Date.now(),
         // Who ran it, and in which run — the pair a card can be matched on
         // (F5). This subscriber is unfiltered on purpose: the frame may be
@@ -947,6 +1040,7 @@ export function useChatSession(): ChatSession {
         event.tool_name,
         event.success,
         formatDurationMs(event.duration_ms),
+        event.reason === "timeout",
       ),
     );
   });
@@ -1125,6 +1219,20 @@ export function useChatSession(): ChatSession {
     ],
   );
 
+  // The conversation the daemon reports is where an unpinned box is (N-GUI-2).
+  useEffect(() => {
+    if (history.data !== undefined) noteConversation(history.data.session_id);
+  }, [history.data, noteConversation]);
+
+  const sendOps = useMemo(() => {
+    const here = {
+      gen: generation,
+      root: storeRoot,
+      conv: selectedSessionId ?? shownConversation,
+    };
+    return allSendOps.filter((op) => showsAt(op.origin, here));
+  }, [allSendOps, generation, storeRoot, selectedSessionId, shownConversation]);
+
   const send = useCallback(() => {
     const text = draft.trim();
     if (text === "" || sending) return;
@@ -1147,6 +1255,7 @@ export function useChatSession(): ChatSession {
       }
       const label = steer?.label ?? shortTitle(steerTargetRunId);
       const targetId = steerTargetRunId;
+      const ticket = noteChatStarted();
       setSendError(null);
       setSending(true);
       setDraft("");
@@ -1175,6 +1284,7 @@ export function useChatSession(): ChatSession {
           // Never silent: each refusal gets its own sentence, and the text goes
           // back in the composer so a rejected queue does not cost the user
           // their message.
+          withdrawStart(ticket);
           const message = followupErrorMessage(error);
           setSendError(message);
           showToast(message);
@@ -1229,13 +1339,26 @@ export function useChatSession(): ChatSession {
       return;
     }
 
-    // Only the chips the daemon actually holds: an upload it refused never
-    // travels, and the chip stays on screen saying why.
-    const refs = attachments.refs;
+    // The chips the daemon actually holds leave the box at the press (Astra,
+    // n): the send owns them now, and only a refusal or a proven non-send
+    // at an untouched box gives them back. A chip whose upload failed was
+    // never going to travel; it stays, and goes when the turn is accepted.
+    const sentChips = attachments.take();
+    const refs: AttachmentRef[] = sentChips.flatMap((chip) =>
+      chip.fileId === null ? [] : [{ file_id: chip.fileId }],
+    );
+    const failedKeys = attachments.items
+      .filter((chip) => chip.state === "failed")
+      .map((chip) => chip.key);
+    const ticket = noteChatStarted();
+    const origin = currentOrigin();
+    clearLinesAt(origin);
+    let fetched = false;
+    let accepted = false;
 
     setSendError(null);
     setSending(true);
-    setDraft("");
+    const postClearRev = takeDraft();
     setPending({
       text,
       sent: text,
@@ -1256,35 +1379,99 @@ export function useChatSession(): ChatSession {
     });
 
     void stream
-      .send({
-        content: text,
-        ...(refs.length === 0 ? {} : { attachments: refs }),
-        ...(model === null ? {} : { model }),
-        ...workspaceOption(projectPath),
-        // A resumed conversation is addressed by id, and R49 then makes its
-        // project govern this turn instead of the header above. Nothing is
-        // sent while the sidebar has nothing pinned, which is what leaves R48
-        // free to open a new conversation on a project change.
-        ...(selectedSessionId === null ? {} : { sessionId: selectedSessionId }),
-      })
+      .send(
+        {
+          content: text,
+          ...(refs.length === 0 ? {} : { attachments: refs }),
+          ...(model === null ? {} : { model }),
+          ...workspaceOption(projectPath),
+          // A resumed conversation is addressed by id, and R49 then makes its
+          // project govern this turn instead of the header above. Nothing is
+          // sent while the sidebar has nothing pinned, which is what leaves R48
+          // free to open a new conversation on a project change.
+          ...(selectedSessionId === null
+            ? {}
+            : { sessionId: selectedSessionId }),
+        },
+        {
+          onFetch: () => {
+            fetched = true;
+          },
+          onAccepted: () => {
+            accepted = true;
+          },
+        },
+      )
       .then(() => {
-        // Accepted: the files are the turn's now. A refusal leaves the chips
-        // alone, so a retry does not re-upload what the daemon already holds.
-        attachments.clear();
+        // Accepted: the failed chips that were in the box go, as before; a
+        // chip added since stays.
+        attachments.removeKeys(failedKeys);
       })
       .catch((error: unknown) => {
-        // A refused *session* is its own fact — archived elsewhere, or on
-        // another lane — and reads nothing like a transport failure.
-        setSendError(
-          error instanceof ApiError && (error.code ?? "").startsWith("SESSION")
-            ? sessionErrorMessage(error)
-            : error instanceof Error
-              ? error.message
-              : "Could not reach the daemon",
-        );
-        // Put the text back rather than losing it.
-        setDraft(text);
-        setPending(null);
+        // N-GUI-2's dispatch boundary: only proof says "refused" or "not
+        // sent"; a send that may have reached the daemon is "unknown" and is
+        // never put back in the box. Everything below writes to the window's
+        // store, so it holds when this view has been left meanwhile.
+        const failure = classifySendFailure({ fetched, accepted, error });
+        if (failure === "refused" || failure === "not_sent") {
+          // Only a turn the daemon never took gives its start back.
+          withdrawStart(ticket);
+        }
+        if (accepted) attachments.removeKeys(failedKeys);
+        else setPending(null);
+        const names = sentChips.map((chip) => chip.name);
+
+        if (failure === "accepted_reply_failed") {
+          // The turn is the daemon's: its row stays, and nothing is kept as
+          // unsent (Astra, j and o).
+          recordSend({
+            origin,
+            failure,
+            line: ACCEPTED_REPLY_FAILED,
+            text: "",
+            files: [],
+          });
+          return;
+        }
+        if (failure === "unknown") {
+          recordSend({
+            origin,
+            failure,
+            line: SEND_STATUS_UNKNOWN,
+            text,
+            files: names,
+          });
+          return;
+        }
+
+        // Refused, or never sent: the text goes back only into the box it
+        // left, untouched since; otherwise it is kept read-only at its origin.
+        // Out of view (Astra, o (5)) only a confirmed refusal at a verified
+        // store puts it back; a send that never left stays read-only there.
+        const inView = onScreen.current;
+        const refilled =
+          canRefill(origin, currentOrigin()) &&
+          (inView || (failure === "refused" && origin.root !== null)) &&
+          restoreDraft(text, postClearRev);
+        const chipsBack =
+          refilled &&
+          !isAttachmentRefusal(error) &&
+          attachments.restore(sentChips);
+        recordSend({
+          origin,
+          failure,
+          // A refused *session* is its own fact — archived elsewhere, or on
+          // another lane — and reads nothing like a transport failure.
+          line:
+            error instanceof ApiError &&
+            (error.code ?? "").startsWith("SESSION")
+              ? sessionErrorMessage(error)
+              : error instanceof Error
+                ? error.message
+                : "Could not reach the daemon",
+          text: refilled ? "" : text,
+          files: chipsBack ? [] : names,
+        });
       })
       .finally(() => setSending(false));
   }, [
@@ -1303,6 +1490,12 @@ export function useChatSession(): ChatSession {
     queueFollowup,
     clearSteerTarget,
     attachments,
+    noteChatStarted,
+    withdrawStart,
+    takeDraft,
+    restoreDraft,
+    recordSend,
+    clearLinesAt,
   ]);
 
   /**
@@ -1329,17 +1522,20 @@ export function useChatSession(): ChatSession {
     [laneKey, cancelPending, cancelFollowupMutation, showToast],
   );
 
-  // The mutation object is a fresh identity every render; holding it in a ref
-  // keeps `approve`/`deny` stable, which is what the window key binding wants.
-  const respondRef = useRef(stream.respond);
-  respondRef.current = stream.respond;
+  // The mutation object is a fresh identity every render, but its `mutate` is
+  // one function for the life of the hook (TanStack Query's own
+  // `useCallback`), so `approve`/`deny` stay stable on it; the window's Escape
+  // reaches `denyRequest`, which changes with the head it is bound to.
+  const respond = stream.respond.mutate;
   /**
    * An answer is in flight (G1, Round G). The buttons are disabled on
-   * `answering`, but Enter and Escape reach `approve`/`deny` from the window's
-   * key ladder, and a second keypress can land before the re-render that
-   * would carry `answering` there — so the gate is here, set synchronously,
-   * on the one path every surface goes through. Two Enters used to post the
-   * same answer twice and draw the daemon's 404 for the second.
+   * `answering`, but Escape reaches `denyRequest` from the window's key
+   * ladder, Enter reaches `approve` through the focused Approve, whose
+   * `disabled` may lag a commit, and a second keypress can land before the
+   * re-render that would carry `answering` there — so the gate is here, set
+   * synchronously, on the one path every surface goes through. Two Enters
+   * used to post the same answer twice and draw the daemon's 404 for the
+   * second.
    */
   const answeringRef = useRef(false);
 
@@ -1364,7 +1560,7 @@ export function useChatSession(): ChatSession {
         taskId: meta?.taskId ?? null,
       };
 
-      respondRef.current.mutate(
+      respond(
         {
           requestId: target.requestId,
           approved: resolution === "approved",
@@ -1417,11 +1613,38 @@ export function useChatSession(): ChatSession {
         },
       );
     },
-    [firstConfirmation, showToast, addResolution],
+    [firstConfirmation, respond, showToast, addResolution],
   );
 
   const approve = useCallback(() => answer("approved"), [answer]);
   const deny = useCallback(() => answer("denied"), [answer]);
+
+  /**
+   * The oldest pending request as last committed — written in the commit
+   * that draws its box, never during render — so a deny captured for an
+   * older head can be refused (Astra's decision of 2026-12-01). A LAYOUT
+   * effect, not a passive one: a passive write could still name the old
+   * head after the new box is painted and focused.
+   */
+  const headIdRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    headIdRef.current = firstConfirmation?.requestId ?? null;
+  }, [firstConfirmation]);
+
+  /**
+   * The window's Escape: deny `requestId` only while it is still the oldest
+   * pending request — the one this closure's render drew AND the one last
+   * committed. A head that changed after the keypress was read denies
+   * nothing, to either request.
+   */
+  const denyRequest = useCallback(
+    (requestId: string) => {
+      if (firstConfirmation?.requestId !== requestId) return;
+      if (headIdRef.current !== requestId) return;
+      answer("denied");
+    },
+    [answer, firstConfirmation],
+  );
   const alwaysAllow = useCallback(() => {
     // A per-call card has no *Always allow* (design 09 §4.2): the daemon
     // would ignore the scope, and a toast saying otherwise would be a lie.
@@ -1456,6 +1679,8 @@ export function useChatSession(): ChatSession {
     send,
     sending,
     sendError,
+    sendOps,
+    discardSendOp,
 
     attachments: attachments.items,
     attachmentError: attachments.error,
@@ -1468,9 +1693,11 @@ export function useChatSession(): ChatSession {
     pendingCount: confirmations.length,
     pendingPerCall: firstConfirmation?.perCall ?? false,
     blockedRunId,
+    pendingRequestId: firstConfirmation?.requestId ?? null,
     answering: stream.respond.isPending,
     approve,
     deny,
+    denyRequest,
     alwaysAllow,
 
     confirmationsError: pendingConfirmations.error,

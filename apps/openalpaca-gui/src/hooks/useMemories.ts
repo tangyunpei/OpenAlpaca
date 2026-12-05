@@ -13,6 +13,8 @@
  */
 
 import {
+  queryOptions,
+  skipToken,
   useInfiniteQuery,
   useMutation,
   useQueries,
@@ -145,46 +147,65 @@ export function useSuggestions(
   });
 }
 
+/**
+ * `GET /v1/memories/{id}` — the one definition of a note's detail read, which
+ * the detail, a replacement row's titles and a chat turn's "notes used" all
+ * share, so each note is one cache entry per project. No id, no read.
+ */
+export function memoryDetailOptions(
+  id: string | null,
+  workspacePath: string | null,
+) {
+  return queryOptions({
+    queryKey: qk.memory.detail(id ?? "", workspacePath),
+    queryFn:
+      id !== null
+        ? ({ signal }) => getMemory(id, workspacePath, {}, signal)
+        : skipToken,
+  });
+}
+
 /** `GET /v1/memories/{id}` — the detail, and a chat turn's "notes used". */
 export function useMemoryNote(
   id: string | null,
   workspacePath: string | null,
 ): UseQueryResult<MemoryNote> {
-  return useQuery({
-    queryKey: qk.memory.detail(id ?? "", workspacePath),
-    queryFn: ({ signal }) => getMemory(id as string, workspacePath, {}, signal),
-    enabled: id !== null,
-  });
+  return useQuery(memoryDetailOptions(id, workspacePath));
+}
+
+/**
+ * `id → title` of the notes read so far. Module-level, so its identity is
+ * stable and TanStack Query re-runs it only when a result changes; a plain
+ * object, so structural sharing keeps the same one while nothing did. Keyed by
+ * the note's own `id`, which is the id it was read by: the daemon answers
+ * `GET /v1/memories/{id}` with that note or a refusal, never another note.
+ */
+function titlesById(
+  results: readonly { data?: MemoryNote }[],
+): Readonly<Record<string, string>> {
+  const titles: Record<string, string> = {};
+  for (const result of results) {
+    const note = result.data;
+    if (note !== undefined && typeof note.title === "string")
+      titles[note.id] = note.title;
+  }
+  return titles;
 }
 
 /**
  * The titles of a few notes by id — what a recently-learned replacement row
  * names as the note it replaced. Each is the detail read, so it shares that
- * cache; an id not read yet (or gone) is simply absent from the map.
+ * cache; an id not read yet (or gone) is simply absent from the object, so
+ * read it by own key (`Object.hasOwn`), never through the prototype.
  */
 export function useNoteTitles(
   ids: readonly string[],
   workspacePath: string | null,
-): ReadonlyMap<string, string> {
-  const results = useQueries({
-    queries: ids.map((id) => ({
-      queryKey: qk.memory.detail(id, workspacePath),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        getMemory(id, workspacePath, {}, signal),
-    })),
+): Readonly<Record<string, string>> {
+  return useQueries({
+    queries: ids.map((id) => memoryDetailOptions(id, workspacePath)),
+    combine: titlesById,
   });
-  const titles = results.map((r) => r.data?.title ?? null);
-  const key = ids.map((id, i) => `${id}=${titles[i] ?? ""}`).join("|");
-  return useMemo(() => {
-    const map = new Map<string, string>();
-    ids.forEach((id, i) => {
-      const title = titles[i];
-      if (typeof title === "string") map.set(id, title);
-    });
-    return map;
-    // `key` is the ids and titles in one string: the map changes exactly
-    // when either does, and not on every render.
-  }, [key]);
 }
 
 /**
@@ -198,14 +219,10 @@ export function useMemoryRevision(
 ): UseQueryResult<MemoryNote> {
   return useQuery({
     queryKey: qk.memory.revision(id ?? "", revision ?? "", workspacePath),
-    queryFn: ({ signal }) =>
-      getMemory(
-        id as string,
-        workspacePath,
-        { revision: revision as string },
-        signal,
-      ),
-    enabled: id !== null && revision !== null,
+    queryFn:
+      id !== null && revision !== null
+        ? ({ signal }) => getMemory(id, workspacePath, { revision }, signal)
+        : skipToken,
     staleTime: Infinity,
   });
 }
@@ -217,9 +234,10 @@ export function useMemoryHistory(
 ): UseQueryResult<MemoryRevision[]> {
   return useQuery({
     queryKey: qk.memory.history(id ?? "", workspacePath),
-    queryFn: ({ signal }) =>
-      getMemoryHistory(id as string, workspacePath, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null
+        ? ({ signal }) => getMemoryHistory(id, workspacePath, signal)
+        : skipToken,
   });
 }
 

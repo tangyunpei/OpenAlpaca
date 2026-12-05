@@ -38,6 +38,16 @@
  * to `Start daemon` — reconnecting to a daemon that is not there is not a
  * thing to offer — and nothing polls.
  *
+ * **Where a daemon this app spawned got its `PATH`** (Q21): the shell's
+ * `daemonPath` on the connection — the login shell's, read once when the app
+ * started (or read again without `-i` when, run interactively, it ended
+ * before it printed its environment: CAPTURE-RETRY), or the app's fallback
+ * list and why — with the capture's
+ * duration, never the `PATH` itself, and the variables passed beside it by
+ * name (`[daemon.env] passthrough_keys`, N-DAEMON-2); nothing for a daemon
+ * this run of the app did not spawn (one started from a terminal logs
+ * `inherited` in its own `daemon.log`).
+ *
  * **Why the daemon would not start** is shown here too, verbatim: the shell's
  * `ensure_daemon_running` rejection ends with what the daemon wrote to its
  * log before it gave up, and `Show daemon log` reads the file directly — both
@@ -58,10 +68,12 @@ import { useConnectionStatus, useDaemonStatus } from "@/hooks/useConnection";
 import { useConnectors } from "@/hooks/useConnectors";
 import {
   readDaemonLogTail,
+  type DaemonPath,
   type StopIntent,
   type StopPhase,
 } from "@/lib/connection";
 import { stopDaemon, stopToast } from "@/lib/daemon-control";
+import type { EventsStatus } from "@/lib/events";
 import { useTasks } from "@/hooks/useTasks";
 import { capsNote, formatSpend, useUsageSummary } from "@/hooks/useUsage";
 import { useChooseProject } from "@/hooks/useWorkspaces";
@@ -71,6 +83,7 @@ import {
   RELATIVE_PATH_COPY,
   useProjectStore,
 } from "@/stores/project";
+import { watchReplacement } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import { relativeTime } from "@/views/library/format";
@@ -122,7 +135,12 @@ export function ConnectionSection() {
       <StatusCard
         ok={!stopped && connection.connected}
         idle={stopped}
-        title={statusTitle(intent, connection.connected, phase)}
+        title={statusTitle(
+          intent,
+          connection.connected,
+          phase,
+          connection.socket,
+        )}
         meta={
           stopped
             ? stoppedMeta(connection.stoppedAt ?? null, phase)
@@ -198,6 +216,12 @@ export function ConnectionSection() {
             started by hand.
           </GapNote>
         )}
+        {!stopped && connection.info?.daemonPath ? (
+          <GapNote>{daemonPathNote(connection.info.daemonPath)}</GapNote>
+        ) : null}
+        {!stopped && connection.note ? (
+          <GapNote>{connection.note}</GapNote>
+        ) : null}
         {!stopped && !connection.connected && connection.lastError ? (
           <LogBlock label="Why the daemon is unreachable">
             {connection.lastError}
@@ -253,12 +277,15 @@ export function ConnectionSection() {
 /**
  * The status card's title, stopped or not (§6.3). A stop from this window is
  * titled by what `await_daemon_stopped` concluded, never by the intent alone:
- * the POST's `200` only says the daemon was asked.
+ * the POST's `200` only says the daemon was asked. With no stop, the two
+ * states the shell's answers put the socket in (Q04) have titles of their
+ * own: a daemon still starting, and one this app cannot use.
  */
 export function statusTitle(
   intent: StopIntent,
   connected: boolean,
   phase: StopPhase = null,
+  socket: EventsStatus | null = null,
 ): string {
   if (intent === "stopped_here") {
     switch (phase) {
@@ -275,7 +302,31 @@ export function statusTitle(
     }
   }
   if (intent === "stopped_elsewhere") return "Daemon stopped from elsewhere";
-  return connected ? "Daemon connected" : "Daemon unreachable";
+  if (connected) return "Daemon connected";
+  if (socket === "starting") return "Daemon is starting";
+  if (socket === "mismatch") return "Daemon version mismatch";
+  return "Daemon unreachable";
+}
+
+/**
+ * Where the `PATH` of the daemon this app spawned came from, and how long
+ * the capture took — never the `PATH` (Q21) — and the variables passed
+ * beside it, by name, never their values (N-DAEMON-2).
+ */
+export function daemonPathNote(path: DaemonPath): string {
+  if (
+    path.source === "login-shell" ||
+    path.source === "login-shell-noninteractive"
+  ) {
+    const note =
+      path.source === "login-shell"
+        ? `This daemon's PATH is your login shell's, read when the app started (${path.captureMs} ms).`
+        : `This daemon's PATH is your login shell's without its interactive startup files (such as ~/.zshrc), read when the app started (${path.captureMs} ms): run interactively, your shell ended before it printed its environment.`;
+    if (path.passedKeys.length === 0) return note;
+    return `${note} Also passed from your login shell, as daemon.toml's [daemon.env] passthrough_keys lists: ${path.passedKeys.join(", ")}.`;
+  }
+  const why = path.reason ?? "the login shell's could not be read";
+  return `This daemon's PATH is the app's fallback list: ${why} (${path.captureMs} ms).`;
 }
 
 function stoppedMeta(stoppedAt: number | null, phase: StopPhase): string {
@@ -537,6 +588,7 @@ function ProjectCard({
   resolvedRoot: string | null | undefined;
 }) {
   const path = useProjectStore((s) => s.path);
+  const appChange = useProjectStore((s) => s.appChange);
   const setPath = useProjectStore((s) => s.setPath);
   const showToast = useUiStore((s) => s.showToast);
   const choose = useChooseProject();
@@ -548,12 +600,18 @@ function ProjectCard({
   // `Use` would post it again, and after a delete that registers the deleted
   // project again, empty. Adjusted during render when the stored path changes
   // rather than remounted by `key`: a remount would drop the callbacks of a
-  // `Use` still in flight.
+  // `Use` still in flight. The served store's own restore (N-GUI-1: the
+  // saved project arriving, or dropped at a replacement — `appChange`) is
+  // followed only by an untouched field: text the person typed and has not
+  // used yet stays.
   const [seenPath, setSeenPath] = useState(path);
   if (path !== seenPath) {
     setSeenPath(path);
-    setDraft(path ?? "");
-    setRefusal(null);
+    const restored = appChange !== null && appChange.path === path;
+    if (!restored || draft === (seenPath ?? "")) {
+      setDraft(path ?? "");
+      setRefusal(null);
+    }
   }
 
   const trimmed = draft.trim();
@@ -565,13 +623,22 @@ function ProjectCard({
   function applyPath() {
     if (trimmed === "" || invalid || choose.isPending) return;
     setRefusal(null);
+    // Pressed while the served store is not yet known: an answer that comes
+    // after the daemon was replaced in that moment sets nothing (N-GUI-1).
+    // The field keeps the path, and Use can be pressed again.
+    const watch = watchReplacement();
     choose.mutate(trimmed, {
       onSuccess: (project) => {
+        watch?.stop();
+        if (watch?.replaced) return;
         setPath(project.root, project.id);
         setDraft(project.root);
         showToast(`Project set to ${project.root} — new runs will use it`);
       },
-      onError: (error) => setRefusal(error.message),
+      onError: (error) => {
+        watch?.stop();
+        setRefusal(error.message);
+      },
     });
   }
 

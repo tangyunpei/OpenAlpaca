@@ -3,7 +3,7 @@
  *
  * Three surfaces outside the chat view need to know that the lane is blocked:
  *
- *   `useGlobalKeys`   the last rung of the Escape ladder and the Enter approval
+ *   `useGlobalKeys`   the last rung of the Escape ladder
  *   `CommandPalette`  the conditional `Approve pending <tool>` row
  *   `NavRail`         the red lane bar on the run holding the confirmation
  *
@@ -29,8 +29,8 @@ export interface PendingToolConfirmation {
    */
   hidden: number;
   /**
-   * How many prompts are pending. The composer, Enter and the palette's row
-   * answer the oldest — this one — and the row says so when there are more.
+   * How many prompts are pending. The composer and the palette's row answer
+   * the oldest — this one — and the row says so when there are more.
    */
   count: number;
   /**
@@ -39,10 +39,20 @@ export interface PendingToolConfirmation {
    * that has none. `null` when neither answers, rather than a guess.
    */
   runId: string | null;
+  /**
+   * The request this slot answers (N-GUI-3). The palette's `Approve` row is
+   * drawn for it and checks it is still this one before it approves.
+   */
+  requestId: string;
   /** `resolve("approved")`. */
   approve: () => void;
-  /** `resolve("denied")`. */
-  deny: () => void;
+  /**
+   * `resolve("denied")` for `requestId`, only while it is still the oldest
+   * pending request the chat view has drawn; otherwise nothing (Astra's
+   * decision of 2026-12-01: a deny is bound to the request the keypress
+   * found).
+   */
+  deny: (requestId: string) => void;
 }
 
 interface ConfirmationState {
@@ -68,16 +78,22 @@ export function usePublishConfirmation(
   const hidden = pending?.hidden ?? 0;
   const count = pending?.count ?? 1;
   const runId = pending?.runId ?? null;
+  const requestId = pending?.requestId ?? null;
   const approve = pending?.approve;
   const deny = pending?.deny;
 
   useEffect(() => {
     const setPending = useConfirmationStore.getState().setPending;
-    if (toolName === null || approve === undefined || deny === undefined) {
+    if (
+      toolName === null ||
+      requestId === null ||
+      approve === undefined ||
+      deny === undefined
+    ) {
       setPending(null);
       return;
     }
-    setPending({ toolName, hidden, count, runId, approve, deny });
+    setPending({ toolName, hidden, count, runId, requestId, approve, deny });
     return () => setPending(null);
-  }, [toolName, hidden, count, runId, approve, deny]);
+  }, [toolName, hidden, count, runId, requestId, approve, deny]);
 }

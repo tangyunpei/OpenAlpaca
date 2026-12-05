@@ -6,7 +6,7 @@
  * events" hint that `QueryProvider` already uses to invalidate the cache.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import {
   daemonEvents,
@@ -25,21 +25,21 @@ export function useEventsStatus(): EventsStatus {
 }
 
 /**
- * Subscribe to a subset of the firehose. The handler is held in a ref, so an
- * inline arrow does not re-subscribe on every render.
+ * Subscribe to a subset of the firehose. The handler is read through an effect
+ * event, so an inline arrow does not re-subscribe on every render, and each
+ * frame reaches the handler of the latest committed render.
  */
 export function useServerEvent(
   types: readonly ServerEventType[],
   handler: (event: ServerEvent) => void,
 ): void {
-  const handlerRef = useRef(handler);
-  handlerRef.current = handler;
+  const onEvent = useEffectEvent(handler);
 
   const key = types.join("|");
   useEffect(() => {
     const wanted = new Set<string>(key.split("|"));
     return daemonEvents.onEvent((event) => {
-      if (wanted.has(event.type)) handlerRef.current(event);
+      if (wanted.has(event.type)) onEvent(event);
     });
   }, [key]);
 }

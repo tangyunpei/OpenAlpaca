@@ -15,14 +15,19 @@
  * exactly once:
  *
  *   `useGlobalKeys`      ⌘K and the ordered Escape ladder, with the ladder's
- *                        last rung (deny) and the Enter approval supplied by
- *                        the chat lane's published confirmation.
+ *                        last rung (deny, bound to the request pending at
+ *                        the keypress) supplied by the chat lane's published
+ *                        confirmation. No window binding answers Enter: it
+ *                        approves only from a focused Approve.
  *   `useCommandShortcuts` the palette's own shortcuts — ⌘N, ⌘⇧S, ⌘1–4, ⌘⇧D,
  *                        ⌘, — bound off the same catalogue the palette draws.
  *
  * It also keeps the window on its project when that project is re-pointed
  * from somewhere else (`useProjectFollow`, R22): every view's turns and reads
- * send the window's root, so the follow cannot live in any one view.
+ * send the window's root, so the follow cannot live in any one view. For the
+ * same reason it learns which store the daemon serves and restores that
+ * store's project and pins (`useServedStore`, N-GUI-1): until then Send
+ * waits.
  *
  * The confirmation itself lives in the chat session, behind a lazy boundary, so
  * it reaches the rail, the palette and the key ladder through the one-slot
@@ -44,6 +49,7 @@ import {
   ViewBoundary,
 } from "@/components/shell";
 import { useProjectFollow } from "@/hooks/useProjectFollow";
+import { useServedStore } from "@/hooks/useServedStore";
 import { QueryProvider } from "@/lib/query-provider";
 import { useConfirmationStore } from "@/stores/confirmation";
 import { useUiStore, type View } from "@/stores/ui";
@@ -76,10 +82,11 @@ export function AppFrame() {
 
   useGlobalKeys({
     blocked: pending !== null,
-    onApprove: pending?.approve,
+    requestId: pending?.requestId ?? null,
     onDeny: pending?.deny,
   });
   useCommandShortcuts(useCommandCatalog());
+  useServedStore();
   useProjectFollow();
 
   return (

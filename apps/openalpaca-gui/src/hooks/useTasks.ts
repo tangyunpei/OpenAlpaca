@@ -1,6 +1,7 @@
 /** Runs: list, detail, and the three legal actions. */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -39,8 +40,7 @@ export function useTasks(query: ListTasksQuery = {}): UseQueryResult<Task[]> {
 export function useTask(id: string | null): UseQueryResult<TaskDetailResponse> {
   return useQuery({
     queryKey: qk.tasks.detail(id ?? ""),
-    queryFn: ({ signal }) => getTask(id as string, signal),
-    enabled: id !== null,
+    queryFn: id !== null ? ({ signal }) => getTask(id, signal) : skipToken,
   });
 }
 
@@ -60,8 +60,10 @@ export function useTaskTimeline(
 ): UseQueryResult<TaskTimeline> {
   return useQuery({
     queryKey: qk.tasks.timeline(id ?? ""),
-    queryFn: ({ signal }) => getTaskTimeline(id as string, signal),
-    enabled: id !== null && id !== "",
+    queryFn:
+      id !== null && id !== ""
+        ? ({ signal }) => getTaskTimeline(id, signal)
+        : skipToken,
     staleTime: 5_000,
   });
 }

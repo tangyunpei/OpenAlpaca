@@ -3,8 +3,9 @@
  *
  * The blocked state is the important one: while a tool confirmation is
  * pending the textarea is **not rendered at all** (§3.16a). The action bar
- * replaces it, which is also why the global `Enter → approve` binding in §4.5
- * can never collide with `Enter → send`.
+ * replaces it, so `Enter → send` and an approval can never collide: no window
+ * binding approves (N-GUI-3) — the chat view's approval box around this bar
+ * takes the focus, and ↵ approves only from a focused Approve.
  *
  * `Always allow` sends `approval_scope: "entire_tool"`, which the daemon
  * caches for the rest of the session (GAP-01, closed). The caller
@@ -113,6 +114,11 @@ export interface ComposerProps {
   onChange: (value: string) => void;
   onSend: () => void;
   sending?: boolean;
+  /**
+   * The window is still reading which store the daemon serves (N-GUI-1):
+   * Send and Enter wait, typing does not, and nothing new is said.
+   */
+  held?: boolean;
   steer?: ComposerSteerTarget | null;
   onClearSteer?: () => void;
 
@@ -226,6 +232,7 @@ export function Composer(props: ComposerProps) {
     onChange,
     onSend,
     sending = false,
+    held = false,
     steer = null,
     onClearSteer,
     attachments = [],
@@ -273,7 +280,7 @@ export function Composer(props: ComposerProps) {
           <div className="mb-[10px] flex items-center gap-[8px]">
             <span
               aria-hidden
-              className="animate-pulse-oa-fast block h-[6px] w-[6px] shrink-0 rounded-full bg-red"
+              className="block h-[6px] w-[6px] shrink-0 animate-pulse-oa-fast rounded-full bg-red"
             />
             <span className="min-w-0 font-mono text-xs-plus tracking-label wrap-anywhere text-amber-ink">
               {/* Right above Approve: the name as the card shows it, which
@@ -317,7 +324,7 @@ export function Composer(props: ComposerProps) {
               onClick={onDeny}
               className={cn(
                 "inline-flex flex-1 cursor-pointer items-center justify-center gap-[6px] rounded-lg border border-line bg-transparent p-[11px] text-md leading-[normal] font-semibold text-ink",
-                "transition-[background-color,border-color,color] duration-[120ms] hover:bg-muted",
+                "transition-[background-color,border-color,color] duration-120 hover:bg-muted",
                 "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
                 "disabled:pointer-events-none disabled:opacity-55",
               )}
@@ -334,7 +341,7 @@ export function Composer(props: ComposerProps) {
                 onClick={onAlwaysAllow}
                 className={cn(
                   "cursor-pointer rounded-lg border-none bg-transparent px-[13px] py-[11px] text-base leading-[normal] text-tertiary",
-                  "transition-colors duration-[120ms] hover:text-ink",
+                  "transition-colors duration-120 hover:text-ink",
                   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
                   "disabled:pointer-events-none disabled:opacity-55",
                 )}
@@ -355,9 +362,12 @@ export function Composer(props: ComposerProps) {
   // attached.
   const uploading = hasUploadInFlight(attachments);
   // A stopped daemon closes the same gate everything else does: Send and
-  // Enter both read `canSend`, and the draft stays editable and kept.
+  // Enter both read `canSend`, and the draft stays editable and kept. So
+  // does the moment the window first reads which store the daemon serves
+  // (`held`, N-GUI-1): the same gate, the same placeholder.
   const stopped = stopIntent !== null;
-  const canSend = value.trim() !== "" && !sending && !uploading && !stopped;
+  const canSend =
+    value.trim() !== "" && !sending && !uploading && !stopped && !held;
 
   return (
     <div

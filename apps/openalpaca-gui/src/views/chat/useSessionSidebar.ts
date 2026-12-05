@@ -10,7 +10,11 @@
  *     produce two conversations for one switch. What this hook does instead is
  *     drop the resume pointer, so the next turn names no session and R48 can
  *     fire at all; the new row arrives through the `session_changed` frame
- *     (`query-client.ts` invalidates `sessions` and `chat` on it).
+ *     (`query-client.ts` invalidates `sessions` and `chat` on it). The
+ *     restore of the served store's project (N-GUI-1) is no such switch: a
+ *     change the restore itself made keeps the pin. And when that project
+ *     came back after a chat had started, it waits for a New chat or Start
+ *     fresh, which carries it as the new conversation's `workspace_path`.
  *   * **It never guesses which conversation is live.** `selectedId === null`
  *     means "the lane's active session", and the daemon answers that on every
  *     read; the highlighted row is the one `GET /v1/chat/history` reports as
@@ -144,11 +148,19 @@ export function useSessionSidebar(
    * (R49), which by construction means no project switch can ever be detected
    * — so changing the window's project releases the pin and the next turn goes
    * back to the lane's active session, where the daemon decides.
+   *
+   * Only a change the person made releases it. One the store's own restore
+   * made (the saved project arriving once the daemon said which store it
+   * serves, or dropped at a replacement — the project store's `appChange`,
+   * N-GUI-1) keeps a conversation picked meanwhile, as at any start, where the
+   * project is there before the pick.
    */
   const lastProject = useRef(projectPath);
   useEffect(() => {
     if (lastProject.current === projectPath) return;
     lastProject.current = projectPath;
+    const appChange = useProjectStore.getState().appChange;
+    if (appChange !== null && appChange.path === projectPath) return;
     select(null);
   }, [projectPath, select]);
 
@@ -251,12 +263,25 @@ export function useSessionSidebar(
     (inherit: boolean) => {
       if (create.isPending) return;
       setActionError(null);
+      // N-GUI-1: a New chat before the window knows its store is a start;
+      // after a late restore held the store's project aside, this new
+      // conversation is the one that carries it, and the window then takes
+      // it — once the create succeeds.
+      const { noteChatStarted, withdrawStart, adoptDeferred, deferred } =
+        useProjectStore.getState();
+      const ticket = noteChatStarted();
+      const workspacePath =
+        deferred !== null ? (deferred.project?.path ?? null) : projectPath;
       void create
         .mutateAsync({
-          ...(projectPath === null ? {} : { workspacePath: projectPath }),
+          ...(workspacePath === null ? {} : { workspacePath }),
           ...(inherit ? {} : { inherit: false }),
         })
-        .catch((error: unknown) => setActionError(sessionErrorMessage(error)));
+        .then(() => adoptDeferred(deferred))
+        .catch((error: unknown) => {
+          withdrawStart(ticket);
+          setActionError(sessionErrorMessage(error));
+        });
     },
     [create, projectPath],
   );

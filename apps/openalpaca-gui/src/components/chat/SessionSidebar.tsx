@@ -77,7 +77,7 @@ function projectLabel(workspaceId: string | null): string {
 
 const verb = cn(
   "cursor-pointer border-none bg-transparent p-0 font-mono text-2xs tracking-label text-muted-fg uppercase",
-  "transition-colors duration-[120ms] hover:text-ink",
+  "transition-colors duration-120 hover:text-ink",
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
   "disabled:pointer-events-none disabled:opacity-55",
 );
@@ -164,7 +164,7 @@ export function SessionSidebar({
         </button>
       </div>
 
-      <div className="sc min-h-0 flex-1 overflow-y-auto px-[10px] py-[10px]">
+      <div className="min-h-0 sc flex-1 overflow-y-auto px-[10px] py-[10px]">
         {actionError !== null && (
           <p
             role="alert"
@@ -212,7 +212,23 @@ export function SessionSidebar({
                         value={draftTitle}
                         onChange={(event) => setDraftTitle(event.target.value)}
                         onKeyDown={(event) => {
-                          if (event.key === "Escape") setRenamingId(null);
+                          if (event.key !== "Escape") return;
+                          // One action per fresh press (Astra's decision of
+                          // 2026-12-01): a held key's repeats and an input
+                          // method's Escape leave the rename as it is.
+                          if (event.repeat) return;
+                          if (
+                            event.nativeEvent.isComposing ||
+                            event.keyCode === 229
+                          ) {
+                            return;
+                          }
+                          // This Escape cancels the rename and nothing else:
+                          // stopped here, it never reaches the window's
+                          // Escape ladder, even though the cancel unmounts
+                          // this input before the event would have got there.
+                          event.stopPropagation();
+                          setRenamingId(null);
                         }}
                         className="w-full rounded-md border border-line-strong bg-main px-[7px] py-[5px] text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-blue"
                       />
@@ -224,7 +240,7 @@ export function SessionSidebar({
                       onClick={() => onSelect(session.id)}
                       className={cn(
                         "flex w-full cursor-pointer flex-col items-start gap-[2px] rounded-md border-none px-[7px] py-[6px] text-left",
-                        "transition-[background-color] duration-[120ms]",
+                        "transition-[background-color] duration-120",
                         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
                         selected
                           ? "bg-rail text-ink"

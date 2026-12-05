@@ -12,6 +12,7 @@
  */
 
 import {
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
@@ -26,12 +27,20 @@ import {
 } from "@/lib/api/persona";
 import { qk } from "@/lib/query-keys";
 
-/** `GET /v1/persona/user` — the document and the revision it is. */
-export function usePersonaUser(): UseQueryResult<PersonaUser> {
-  return useQuery({
+/**
+ * `GET /v1/persona/user` — the one definition, so the save's cache write is
+ * typed by the key it writes under.
+ */
+function personaUserOptions() {
+  return queryOptions({
     queryKey: qk.persona.user(),
     queryFn: ({ signal }) => getPersonaUser(signal),
   });
+}
+
+/** `GET /v1/persona/user` — the document and the revision it is. */
+export function usePersonaUser(): UseQueryResult<PersonaUser> {
+  return useQuery(personaUserOptions());
 }
 
 export interface SavePersonaVariables {
@@ -51,7 +60,7 @@ export function useSavePersonaUser(): UseMutationResult<
     mutationFn: ({ content, etag }: SavePersonaVariables) =>
       putPersonaUser(content, etag),
     onSuccess: (written, { content }) => {
-      client.setQueryData<PersonaUser>(qk.persona.user(), {
+      client.setQueryData(personaUserOptions().queryKey, {
         content,
         etag: written.etag,
       });

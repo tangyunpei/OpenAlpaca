@@ -29,6 +29,14 @@ export const qk = {
    * and the banner that reads it was a poll behind them.
    */
   statusAll: () => ["status"] as const,
+  /**
+   * `GET /v1/status` with no project, read once to learn which store the
+   * daemon serves (`hooks/useServedStore`, N-GUI-1). Keyed by the cached
+   * connection's `instanceId`, so a replaced daemon is asked afresh and an
+   * answer of the one the window left is never the one it shows.
+   */
+  servedStore: (instanceId: string | null) =>
+    ["served-store", instanceId] as const,
 
   chat: {
     all: () => ["chat"] as const,

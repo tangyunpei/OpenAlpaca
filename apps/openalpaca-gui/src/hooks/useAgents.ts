@@ -1,6 +1,7 @@
 /** Settings → Agents: templates, running instances, per-agent config. */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -35,8 +36,10 @@ export function useAgentTemplates(): UseQueryResult<AgentTemplate[]> {
 }
 
 /**
- * The per-template on/off switch is not served (GAP-20's remaining half).
- * Run counts *are* — `run_count`/`last_run_at` ride on the template row.
+ * The per-template on/off switch is not served (GAP-20's remaining half): a
+ * file in `config/agents` saying `disabled: true` switches a template off,
+ * and no route writes one. Run counts *are* — `run_count`/`last_run_at` ride
+ * on the template row.
  */
 export const TEMPLATE_TOGGLE_NOTE = gapNote(GAPS["GAP-20"]);
 
@@ -53,8 +56,7 @@ export function useAgent(
 ): UseQueryResult<AgentDetailResponse> {
   return useQuery({
     queryKey: qk.agents.detail(id ?? ""),
-    queryFn: ({ signal }) => getAgent(id as string, signal),
-    enabled: id !== null,
+    queryFn: id !== null ? ({ signal }) => getAgent(id, signal) : skipToken,
   });
 }
 
@@ -63,15 +65,15 @@ export function useAgentConfig(
 ): UseQueryResult<AgentConfigResponse> {
   return useQuery({
     queryKey: qk.agents.config(id ?? ""),
-    queryFn: ({ signal }) => getAgentConfig(id as string, signal),
-    enabled: id !== null,
+    queryFn:
+      id !== null ? ({ signal }) => getAgentConfig(id, signal) : skipToken,
   });
 }
 
 export interface UpdateAgentConfigInput {
   id: string;
   config: AgentConfigFile;
-  /** Optimistic lock — a stale version 409s. */
+  /** Optimistic lock — a stale version 409s (`CONFIG_CONFLICT`). */
   configVersion: number;
 }
 

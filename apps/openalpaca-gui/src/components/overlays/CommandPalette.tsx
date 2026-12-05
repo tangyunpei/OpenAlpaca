@@ -12,7 +12,16 @@
  *
  *  * **Filtering and keyboard navigation are real.** §3.33 says the export
  *    implements neither and prescribes a substring match over `group + label`;
- *    ↑/↓/Home/End move the selection and ↵ runs it.
+ *    ↑/↓/Home/End move the selection and ↵ runs it. The highlight belongs to
+ *    a row and its target, not to a position (N-GUI-3): it stays on its row as
+ *    the list changes, and when the row or its target goes nothing is
+ *    highlighted — and ↵ does nothing — until a key, the pointer or a new
+ *    query chooses again. An `Approve` row is chosen only by a key, bound to
+ *    its request: opening the palette, typing, its arriving and the pointer
+ *    never highlight it — when it would be the first row nothing is
+ *    highlighted — and a held ↵'s repeat never runs it; a click runs it. A
+ *    key that belongs to an input method — the ↵ that commits its text, its
+ *    candidate arrows — selects no row and runs none.
  *  * **The `Find <filename>` rows are a query.** `GET /v1/artifacts?q=` is
  *    asked for whatever was typed and one row is appended per hit, opening that
  *    artifact in the Library on the Preview tab. No text, no rows — the palette
@@ -54,6 +63,25 @@ export function CommandPalette({ pendingConfirmation }: CommandPaletteProps) {
 /** Enough hits to be useful without pushing the commands off the dialog. */
 const FIND_LIMIT = 5;
 
+/**
+ * An `Approve` row runs only after a deliberate choice (Astra's decision
+ * of 2026-12-01): a key — ↓, ↑, Home, End — or a click. Opening the
+ * palette, typing, its arriving and the pointer never highlight it.
+ */
+function isApproval(command: Command): boolean {
+  return command.group === "Approve";
+}
+
+/**
+ * The highlight, by identity: `first` is resolved once to the first row (on
+ * open and on each new query, or to the first row to arrive), or to `none`
+ * when that row is an `Approve` row; `row` holds a command's id — its target
+ * included — and `none` is a cleared highlight waiting for a deliberate
+ * choice.
+ */
+type Highlight =
+  { kind: "first" } | { kind: "row"; id: string } | { kind: "none" };
+
 function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
   const openArtifact = useUiStore((s) => s.openArtifact);
@@ -61,7 +89,7 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
   const commands = useCommandCatalog(pendingConfirmation);
 
   const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [highlight, setHighlight] = useState<Highlight>({ kind: "first" });
   const inputRef = useRef<HTMLInputElement>(null);
 
   const needle = query.trim();
@@ -90,12 +118,32 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
     return [...matched, ...finds];
   }, [commands, query, needle, artifacts.data, openArtifact, setPaletteOpen]);
 
-  // A shrinking result set must never leave the cursor past the end.
-  useEffect(() => {
-    setActiveIndex((index) =>
-      results.length === 0 ? 0 : Math.min(index, results.length - 1),
+  // The highlight follows its row as the list changes, never a position.
+  // Adjusted while rendering, in place in the same render as the change:
+  // `first` resolves once to the first row — never an `Approve` row: with
+  // one first it resolves to none — and a row that is gone — or whose
+  // target is (its id carries it) — clears the highlight. Nothing silently
+  // moves it onto another row.
+  const firstRow = results[0];
+  if (highlight.kind === "first" && firstRow !== undefined) {
+    // `first` never lands on an `Approve` row: with one first, nothing is
+    // highlighted until a key chooses — opening and typing never authorize.
+    setHighlight(
+      isApproval(firstRow)
+        ? { kind: "none" }
+        : { kind: "row", id: firstRow.id },
     );
-  }, [results.length]);
+  } else if (
+    highlight.kind === "row" &&
+    !results.some((command) => command.id === highlight.id)
+  ) {
+    setHighlight({ kind: "none" });
+  }
+  const activeIndex =
+    highlight.kind === "row"
+      ? results.findIndex((command) => command.id === highlight.id)
+      : -1;
+  const active = activeIndex >= 0 ? results[activeIndex] : undefined;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -107,36 +155,58 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // A key that belongs to an input method is the input method's: it selects
+      // no row and runs none — its candidate arrows are no deliberate choice,
+      // and "Enter committing composition never runs a palette command".
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (results.length === 0) return;
+      const choose = (command: Command | undefined): void => {
+        if (command !== undefined) {
+          setHighlight({ kind: "row", id: command.id });
+        }
+      };
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActiveIndex((index) => (index + 1) % results.length);
+        // From no highlight, the first row.
+        choose(
+          activeIndex >= 0
+            ? results[(activeIndex + 1) % results.length]
+            : results[0],
+        );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActiveIndex(
-          (index) => (index - 1 + results.length) % results.length,
+        // From no highlight, the last row.
+        choose(
+          results[
+            activeIndex >= 0
+              ? (activeIndex - 1 + results.length) % results.length
+              : results.length - 1
+          ],
         );
         return;
       }
       if (event.key === "Home") {
         event.preventDefault();
-        setActiveIndex(0);
+        choose(results[0]);
         return;
       }
       if (event.key === "End") {
         event.preventDefault();
-        setActiveIndex(results.length - 1);
+        choose(results[results.length - 1]);
         return;
       }
       if (event.key === "Enter") {
         event.preventDefault();
-        const command = results[activeIndex];
-        if (command !== undefined) runCommand(command);
+        // A held Enter's repeat never approves (Astra's decision of
+        // 2026-12-01); prevented, so a focused row button does not run either.
+        if (event.repeat && active !== undefined && isApproval(active)) return;
+        // With nothing highlighted, Enter does nothing.
+        if (active !== undefined) runCommand(active);
       }
     },
-    [activeIndex, results, runCommand],
+    [active, activeIndex, results, runCommand],
   );
 
   return (
@@ -164,15 +234,13 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
             aria-expanded
             aria-controls="oa-palette-list"
             aria-activedescendant={
-              results[activeIndex] === undefined
-                ? undefined
-                : `oa-palette-${results[activeIndex].id}`
+              active === undefined ? undefined : `oa-palette-${active.id}`
             }
             aria-label="Run a command"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActiveIndex(0);
+              setHighlight({ kind: "first" });
             }}
             placeholder="Run a command, steer a task, find an artifact…"
             className="min-w-0 flex-1 border-none bg-transparent font-sans text-lg text-ink outline-none placeholder:text-faint"
@@ -183,12 +251,17 @@ function PaletteDialog({ pendingConfirmation }: CommandPaletteProps) {
         </div>
 
         <div id="oa-palette-list" role="listbox" className="p-[8px]">
-          {results.map((command, index) => (
+          {results.map((command) => (
             <PaletteRow
               key={command.id}
               command={command}
-              active={index === activeIndex}
-              onHover={() => setActiveIndex(index)}
+              active={command.id === active?.id}
+              onHover={() => {
+                // Visual only on an `Approve` row: the pointer never arms ↵ there.
+                if (!isApproval(command)) {
+                  setHighlight({ kind: "row", id: command.id });
+                }
+              }}
               onRun={() => runCommand(command)}
             />
           ))}
@@ -232,7 +305,9 @@ function PaletteRow({ command, active, onHover, onRun }: PaletteRowProps) {
       className={cn(
         "flex w-full cursor-pointer items-center gap-[11px] rounded-lg border-none px-[10px] py-[9px] text-left",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue",
-        active ? "bg-muted-2" : "bg-transparent",
+        active
+          ? "bg-muted-2"
+          : cn("bg-transparent", isApproval(command) && "hover:bg-muted-2"),
       )}
     >
       <span className="w-[66px] shrink-0 font-mono text-2xs tracking-tag text-muted-fg uppercase">

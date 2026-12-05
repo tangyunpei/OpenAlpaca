@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023", "DOM"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
@@ -9,6 +9,7 @@
     "useDefineForClassFields": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
+    "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
     "skipLibCheck": true,
@@ -22,10 +23,11 @@
     "noImplicitOverride": true,
     "forceConsistentCasingInFileNames": true,
 
-    /* Ambient types: browser + Vite client, Vitest globals. Node types are
+    /* Ambient types: browser + Vite client; a test imports Vitest's names
+       from "vitest", which provides no globals. Node types are
        deliberately absent here so app code cannot reach for Node APIs; the
        build tooling gets them via tsconfig.node.json. */
-    "types": ["vite/client", "vitest/globals"],
+    "types": ["vite/client"],
     /* No `baseUrl`: TypeScript 7 removed it. Paths resolve relative to this
        file, which 5.x also supports — so this stays valid either way. */
     "paths": {

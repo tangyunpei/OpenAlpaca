@@ -28,7 +28,7 @@
 
 import type { AttachmentRef, ChatSendResponse } from "./api/types";
 import { ensureConnection, sseUrl } from "./connection";
-import { apiFetch } from "./http";
+import { apiRequest } from "./http";
 import { workspaceHeader } from "./workspace-header";
 
 // ── Payloads ────────────────────────────────────────────────────────────────
@@ -554,11 +554,24 @@ export interface SendChatOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Where a send stands, told as it moves (N-GUI-2): `onFetch` just before the
+ * request leaves the window, `onAccepted` at the daemon's `2xx` — before its
+ * body is read, since every refusal `POST /v1/chat` can answer comes before
+ * the turn is started (`routes/chat.rs`, `send_chat_handler`), so a `2xx` is
+ * the daemon's word that it took the turn, readable body or not.
+ */
+export interface SendChatProgress {
+  onFetch?: () => void;
+  onAccepted?: () => void;
+}
+
 /** `POST /v1/chat` — creates the stream server-side and returns its id. */
 export async function sendChatMessage(
   options: SendChatOptions,
+  progress: SendChatProgress = {},
 ): Promise<ChatSendResponse> {
-  return await apiFetch<ChatSendResponse>("/v1/chat", {
+  const response = await apiRequest("/v1/chat", {
     method: "POST",
     body: {
       content: options.content,
@@ -570,5 +583,8 @@ export async function sendChatMessage(
     },
     headers: workspaceHeader(options.workspacePath),
     signal: options.signal,
+    onFetch: progress.onFetch,
   });
+  progress.onAccepted?.();
+  return JSON.parse(await response.text()) as ChatSendResponse;
 }

@@ -42,7 +42,7 @@ describe("useGlobalKeys", () => {
 
   it("walks the Escape ladder in order: palette → picker → panel → deny", () => {
     const onDeny = vi.fn();
-    render(<Harness blocked onDeny={onDeny} />);
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
 
     useUiStore.setState({
       paletteOpen: true,
@@ -80,58 +80,128 @@ describe("useGlobalKeys", () => {
     expect(onDeny).not.toHaveBeenCalled();
   });
 
-  it("approves on Enter only while blocked, in chat, with the palette shut", () => {
-    const onApprove = vi.fn();
-    const { rerender } = render(<Harness onApprove={onApprove} />);
+  it("denies the request pending at the keydown, and nothing without one", () => {
+    const onDeny = vi.fn();
+    const { rerender } = render(<Harness blocked onDeny={onDeny} />);
 
-    fireEvent.keyDown(window, { key: "Enter" });
-    expect(onApprove).not.toHaveBeenCalled();
+    // No request id known: the rung is bound to nothing, so it denies nothing.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).not.toHaveBeenCalled();
 
-    rerender(<Harness blocked onApprove={onApprove} />);
-    fireEvent.keyDown(window, { key: "Enter" });
-    expect(onApprove).toHaveBeenCalledTimes(1);
+    rerender(<Harness blocked requestId="req-1" onDeny={onDeny} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
+    expect(onDeny).toHaveBeenLastCalledWith("req-1");
 
-    // Shift+Enter is a newline, never an approval.
-    fireEvent.keyDown(window, { key: "Enter", shiftKey: true });
-    expect(onApprove).toHaveBeenCalledTimes(1);
+    rerender(<Harness blocked requestId="req-2" onDeny={onDeny} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledTimes(2);
+    expect(onDeny).toHaveBeenLastCalledWith("req-2");
+  });
 
-    // Not while the palette owns the keyboard.
+  it("takes one rung per fresh press: a held Escape's repeats run none", () => {
+    const onDeny = vi.fn();
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
+    useUiStore.setState({
+      paletteOpen: true,
+      panelArtifactId: "findings",
+      workOpen: false,
+    });
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(useUiStore.getState().panelArtifactId).toBe("findings");
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useUiStore.getState().panelArtifactId).toBeNull();
+    expect(useUiStore.getState().workOpen).toBe(true);
+
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
+    expect(onDeny).toHaveBeenLastCalledWith("req-1");
+  });
+
+  it("leaves an input method's Escape to it", () => {
+    const onDeny = vi.fn();
+    render(<Harness blocked requestId="req-1" onDeny={onDeny} />);
     useUiStore.setState({ paletteOpen: true });
-    fireEvent.keyDown(window, { key: "Enter" });
-    expect(onApprove).toHaveBeenCalledTimes(1);
 
-    // Not from another view.
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+
+    useUiStore.setState({ paletteOpen: false });
+    // `fireEvent` returns false when a listener called `preventDefault()`.
+    expect(
+      fireEvent.keyDown(window, { key: "Escape", isComposing: true }),
+    ).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "Escape", keyCode: 229 })).toBe(
+      true,
+    );
+    expect(onDeny).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDeny).toHaveBeenCalledOnce();
+  });
+
+  it("never claims Enter: the window leaves it to the focused control", () => {
+    const { rerender } = render(<Harness />);
+
+    // `fireEvent` returns false when a listener called `preventDefault()`.
+    expect(fireEvent.keyDown(window, { key: "Enter" })).toBe(true);
+
+    // Not while blocked either: Enter approves only from a focused Approve.
+    rerender(<Harness blocked onDeny={vi.fn()} />);
+    expect(fireEvent.keyDown(window, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "Enter", shiftKey: true })).toBe(
+      true,
+    );
+
+    useUiStore.setState({ paletteOpen: true });
+    expect(fireEvent.keyDown(window, { key: "Enter" })).toBe(true);
+
     useUiStore.setState({ paletteOpen: false, view: "work" });
-    fireEvent.keyDown(window, { key: "Enter" });
-    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(fireEvent.keyDown(window, { key: "Enter" })).toBe(true);
   });
 
   it("leaves Enter alone inside a text field", () => {
-    const onApprove = vi.fn();
     render(
       <>
-        <Harness blocked onApprove={onApprove} />
+        <Harness blocked />
         <input aria-label="query" />
       </>,
     );
     const input = document.querySelector("input");
-    fireEvent.keyDown(input as Element, { key: "Enter" });
-    expect(onApprove).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input as Element, { key: "Enter" })).toBe(true);
   });
 
   /**
    * The Deny button is a plain, Tab-reachable `<button>` with no key handler
    * of its own: the browser's own Enter-activates-a-focused-button is what
-   * clicks it. The window binding's `preventDefault()` suppresses exactly that,
-   * so before this guard Tab-to-Deny + Enter ran `onApprove` — the inverse of
-   * what was pressed. jsdom cannot dispatch the synthesized click, so what is
-   * asserted is the half this hook owns: it keeps its hands off.
+   * clicks it. A window binding's `preventDefault()` suppresses exactly that,
+   * so before the old guard Tab-to-Deny + Enter ran the approval — the inverse
+   * of what was pressed. jsdom cannot dispatch the synthesized click, so what
+   * is asserted is the half this hook owns: it keeps its hands off. Since
+   * N-GUI-3 the window has no Enter binding at all.
    */
   it("leaves Enter alone on a focused button, link or summary", () => {
-    const onApprove = vi.fn();
     render(
       <>
-        <Harness blocked onApprove={onApprove} />
+        <Harness blocked />
         <button type="button">Deny</button>
         <a href="#deny">Deny</a>
         <span role="button" tabIndex={0}>
@@ -151,13 +221,13 @@ describe("useGlobalKeys", () => {
     ]) {
       const control = document.querySelector(selector);
       expect(control).not.toBeNull();
-      fireEvent.keyDown(control as Element, { key: "Enter" });
+      expect(fireEvent.keyDown(control as Element, { key: "Enter" })).toBe(
+        true,
+      );
     }
-    expect(onApprove).not.toHaveBeenCalled();
 
-    // The binding still works from anywhere that is not a control.
-    fireEvent.keyDown(window, { key: "Enter" });
-    expect(onApprove).toHaveBeenCalledTimes(1);
+    // Nor is Enter claimed anywhere that is not a control.
+    expect(fireEvent.keyDown(window, { key: "Enter" })).toBe(true);
   });
 
   it("removes its listener on unmount", () => {

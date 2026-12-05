@@ -19,22 +19,24 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetConnection } from "@/lib/connection";
+import { fixtureHost } from "@/lib/host/fixture";
 import { createQueryClient } from "@/lib/query-client";
 import { qk } from "@/lib/query-keys";
 import { QueryProvider } from "@/lib/query-provider";
 import { useConfirmationStore } from "@/stores/confirmation";
-import { useProjectStore } from "@/stores/project";
+import { PROJECT_STORAGE_KEY, useProjectStore } from "@/stores/project";
+import { scopedKey, useStoreScope } from "@/stores/store-scope";
 import { useUiStore } from "@/stores/ui";
 
 import { AppFrame } from "./App";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async () => ({
+beforeEach(() => {
+  fixtureHost!.answerConnection({
     baseUrl: "http://127.0.0.1:9999",
     token: "test-token",
     instanceId: "7f3a1122",
-  })),
-}));
+  });
+});
 
 function json(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200 });
@@ -122,6 +124,17 @@ function renderFrame(
 beforeEach(() => {
   resetConnection();
   installFetch();
+  useStoreScope.setState({
+    root: "/Users/dev/.openalpaca",
+    phase: "restored",
+    message: null,
+  });
+  useProjectStore.setState({
+    choice: null,
+    starts: [],
+    deferred: null,
+    appChange: null,
+  });
   useConfirmationStore.setState({ pending: null });
   useUiStore.setState({
     ...initialUi,
@@ -277,6 +290,7 @@ describe("AppFrame", () => {
         hidden: 0,
         count: 1,
         runId: "b41c8e02",
+        requestId: "req-1",
         approve,
         deny,
       },
@@ -295,8 +309,10 @@ describe("AppFrame", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deny).not.toHaveBeenCalled();
 
+    // No window binding answers Enter: it approves only from a focused
+    // Approve (N-GUI-3).
     fireEvent.keyDown(window, { key: "Enter" });
-    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveBeenCalled();
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(deny).toHaveBeenCalledTimes(1);
@@ -444,5 +460,60 @@ describe("The window's project (R22)", () => {
     );
     expect(useProjectStore.getState().path).toBe(OLD_ROOT);
     expect(useUiStore.getState().toast).toBeNull();
+  });
+
+  it("a project a started chat holds follows its re-point and leaves the store's saved project waiting", async () => {
+    rePointedElsewhere([
+      {
+        id: PROJECT_ID,
+        root: NEW_ROOT,
+        name: "-Users-dev-work-AlpacaLink",
+        missing: false,
+      },
+    ]);
+    const key = scopedKey(PROJECT_STORAGE_KEY, "/Users/dev/.openalpaca");
+    const saved = JSON.stringify({ root: "/Users/dev/saved", id: "id-q" });
+    localStorage.setItem(key, saved);
+    const deferred = { project: { path: "/Users/dev/saved", id: "id-q" } };
+    useProjectStore.setState({
+      path: OLD_ROOT,
+      id: PROJECT_ID,
+      starts: [1],
+      deferred,
+    });
+    renderFrame();
+
+    await waitFor(() => expect(useProjectStore.getState().path).toBe(NEW_ROOT));
+    expect(useUiStore.getState().toast).toBe(
+      `This window's project was re-pointed to ${NEW_ROOT}: its turns go there now.`,
+    );
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(useProjectStore.getState().deferred).toBe(deferred);
+    localStorage.removeItem(key);
+  });
+});
+
+describe("The served store (N-GUI-1)", () => {
+  afterEach(() => {
+    useProjectStore.setState({ path: null, id: null });
+  });
+
+  it("restores the served store's project when the daemon first answers", async () => {
+    const key = scopedKey(PROJECT_STORAGE_KEY, "/Users/dev/.openalpaca");
+    localStorage.setItem(
+      key,
+      JSON.stringify({ root: "/Users/dev/proj", id: "id-p" }),
+    );
+    useStoreScope.setState({ root: null, phase: "pending", message: null });
+    renderFrame();
+
+    await waitFor(() =>
+      expect(useProjectStore.getState().path).toBe("/Users/dev/proj"),
+    );
+    expect(useStoreScope.getState()).toMatchObject({
+      phase: "restored",
+      root: "/Users/dev/.openalpaca",
+    });
+    localStorage.removeItem(key);
   });
 });

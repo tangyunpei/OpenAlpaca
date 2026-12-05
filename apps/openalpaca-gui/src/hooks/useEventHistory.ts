@@ -10,7 +10,11 @@
  * bridge instead — a run event invalidates that run's log key.
  */
 
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import {
+  skipToken,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 
 import {
   getEventHistory,
@@ -36,9 +40,10 @@ export function useRunEventLog(
 ): UseQueryResult<RunEventPage> {
   return useQuery({
     queryKey: qk.tasks.eventLog(taskId ?? ""),
-    queryFn: ({ signal }) =>
-      getRunEventLog(taskId as string, 100, undefined, signal),
-    enabled: taskId !== null && taskId !== "",
+    queryFn:
+      taskId !== null && taskId !== ""
+        ? ({ signal }) => getRunEventLog(taskId, 100, undefined, signal)
+        : skipToken,
     staleTime: 5_000,
   });
 }
