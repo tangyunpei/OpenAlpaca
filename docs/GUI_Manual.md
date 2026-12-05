@@ -655,14 +655,18 @@ name, its size and one of three states:
   you have now stays, the refused message is kept under its error line as
   "You have an unsent draft." (**View draft** shows it, read-only, with
   **Discard this draft**, then **Confirm discard**), and its files are listed
-  there by name: attach them again to send them.
+  there by name: attach them again to send them. If you had left Chat before
+  the answer came, a refused message still comes back to the box (its files
+  by name), but one that never reached a daemon is kept as an unsent draft.
 - If the daemon took the turn but its reply could not be followed, the line
   says "Accepted, but the reply connection failed" and nothing comes back to
   the box: the turn is already running. If the window cannot tell whether the
   daemon received it, the line says "Send status unknown." and shows the text
   and file names read-only under it; nothing is put back or sent again.
 - These lines stay with the conversation and store they were sent from, also
-  across a look at another view. A plain error line goes at your next send
+  across a look at another view, while the window keeps its connection to the
+  daemon; once that connection is lost or the daemon replaced, they are no
+  longer shown. A plain error line goes at your next send
   from there; a kept message stays until you quit the app, or until you
   discard it when it is an unsent draft.
 - The chips also clear when you switch to another conversation or start a new

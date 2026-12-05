@@ -6603,4 +6603,77 @@ describe("ChatView — a send's outcome (N-GUI-2)", () => {
     expect(screen.queryByText(/unsent draft/)).toBeNull();
     expect(chatPosts()).toHaveLength(1);
   });
+  it("keeps a message that never left the window read-only when its answer comes after the view was left", async () => {
+    renderChat();
+    await screen.findByLabelText("Message");
+    let fail!: (error: Error) => void;
+    fixtureHost!.answer(
+      "ensureDaemonRunning",
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    act(() => resetConnection());
+    type("first");
+    pressSend();
+
+    cleanup();
+    await act(async () => fail(new Error("daemon gone")));
+    fixtureHost!.answerConnection({
+      baseUrl: "http://127.0.0.1:9999",
+      token: "test-token",
+      instanceId: "7f3a1122",
+    });
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("");
+    expect(
+      await screen.findByText(/You have an unsent draft\./),
+    ).toBeInTheDocument();
+    expect(chatPosts()).toHaveLength(0);
+  });
+
+  it("does not double the row of an accepted turn whose reply failed once history holds it", async () => {
+    const client = renderChat();
+    await screen.findByLabelText("Message");
+    chatSendReply = () => new Response("not json", { status: 200 });
+    type("hello");
+    pressSend();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Accepted, but the reply connection failed",
+    );
+    expect(screen.getAllByText("hello")).toHaveLength(1);
+
+    historyReply = () =>
+      json({
+        messages: [
+          {
+            id: 1,
+            lane_key: "user:gui",
+            role: "user",
+            content: "hello",
+            created_at: "2026-12-04T10:00:00Z",
+            artifacts: [],
+            task_id: null,
+          },
+        ],
+        total: 1,
+        lane_key: "user:gui",
+        session_id: null,
+      });
+    const before = requests.filter((r) =>
+      r.url.includes("/v1/chat/history"),
+    ).length;
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(
+        requests.filter((r) => r.url.includes("/v1/chat/history")).length,
+      ).toBeGreaterThan(before),
+    );
+    await act(async () => {});
+    expect(screen.getAllByText("hello")).toHaveLength(1);
+  });
 });

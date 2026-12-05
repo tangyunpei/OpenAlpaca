@@ -63,13 +63,13 @@ describe("a send's origin (N-GUI-2)", () => {
     expect(canRefill(at(1, null, "c"), at(1, "/s", "c"))).toBe(true);
   });
 
-  it("shows a verified origin wherever its store is verified again, and an unverified one only in its own generation", () => {
-    expect(showsAt(at(1, "/s", "c"), at(2, "/s", "c"))).toBe(true);
-    expect(showsAt(at(1, "/s", "c"), at(2, "/t", "c"))).toBe(false);
+  it("shows an entry only where its text could go back", () => {
+    expect(showsAt(at(1, "/s", "c"), at(1, "/s", "c"))).toBe(true);
+    // A later generation: the window's root no longer proves the store.
+    expect(showsAt(at(1, "/s", "c"), at(2, "/s", "c"))).toBe(false);
     expect(showsAt(at(1, "/s", "c"), at(1, "/s", "d"))).toBe(false);
     expect(showsAt(at(1, null, "c"), at(1, "/s", "c"))).toBe(true);
     expect(showsAt(at(1, null, "c"), at(2, null, "c"))).toBe(false);
-    expect(showsAt(at(1, null, "c"), at(2, "/s", "c"))).toBe(false);
   });
 
   it("clears the earlier status lines at a new send from the same place, and keeps the copies", () => {

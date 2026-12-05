@@ -556,6 +556,18 @@ export function useChatSession(): ChatSession {
   const noteConversation = useDraft((s) => s.noteConversation);
   const allSendOps = useDraft((s) => s.ops);
   const generation = useDraft((s) => s.gen);
+  const shownConversation = useDraft((s) => s.shownConversation);
+  /**
+   * Whether this composer is still the one on screen: a send's answer can
+   * arrive after the view was left (Astra, o (5)).
+   */
+  const onScreen = useRef(true);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
   const storeRoot = useStoreScope((s) => s.root);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [sending, setSending] = useState(false);
@@ -1216,10 +1228,10 @@ export function useChatSession(): ChatSession {
     const here = {
       gen: generation,
       root: storeRoot,
-      conv: selectedSessionId ?? history.data?.session_id ?? null,
+      conv: selectedSessionId ?? shownConversation,
     };
     return allSendOps.filter((op) => showsAt(op.origin, here));
-  }, [allSendOps, generation, storeRoot, selectedSessionId, history.data]);
+  }, [allSendOps, generation, storeRoot, selectedSessionId, shownConversation]);
 
   const send = useCallback(() => {
     const text = draft.trim();
@@ -1434,8 +1446,12 @@ export function useChatSession(): ChatSession {
 
         // Refused, or never sent: the text goes back only into the box it
         // left, untouched since; otherwise it is kept read-only at its origin.
+        // Out of view (Astra, o (5)) only a confirmed refusal at a verified
+        // store puts it back; a send that never left stays read-only there.
+        const inView = onScreen.current;
         const refilled =
           canRefill(origin, currentOrigin()) &&
+          (inView || (failure === "refused" && origin.root !== null)) &&
           restoreDraft(text, postClearRev);
         const chipsBack =
           refilled &&

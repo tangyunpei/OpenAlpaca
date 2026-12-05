@@ -20,7 +20,7 @@
  * when the person comes back. Each carries its **origin** — the connection
  * generation, the verified store's root, the conversation — and is shown
  * only there (`showsAt`); its text goes back into the box only at that exact
- * origin with nothing changed since (`canRefill`).
+ * origin with nothing changed since (`canRefill`, `restoreIfUntouched`).
  */
 
 import { create } from "zustand";
@@ -159,25 +159,21 @@ export function currentOrigin(): SendOrigin {
 }
 
 /**
- * Whether a send made at `origin` is shown `here`. A verified origin is shown
- * wherever that store is verified again; one made before the store was known
- * only while its own generation lasts — after that it is isolated.
+ * Whether a send made at `origin` is shown, and may put its text back, `here`:
+ * the same connection generation and conversation, and the same store (or
+ * the store verified since, in that same generation). The store's root is
+ * read once per window (`useStoreScope`), so after a replacement it proves
+ * nothing about which store is served: an entry is not shown again in a later
+ * generation (showing it once that store is verified again is taken, not
+ * built).
  */
 export function showsAt(origin: SendOrigin, here: SendOrigin): boolean {
-  if (origin.conv !== here.conv) return false;
-  if (origin.root !== null) return here.root === origin.root;
-  return origin.gen === here.gen;
-}
-
-/**
- * Whether a send's text may go back into the box `here`: the same generation
- * and conversation, and the same store (or the store verified since, in that
- * same generation).
- */
-export function canRefill(origin: SendOrigin, here: SendOrigin): boolean {
   return (
     origin.gen === here.gen &&
     origin.conv === here.conv &&
     (origin.root === null || origin.root === here.root)
   );
 }
+
+/** The same rule, read at a send's answer. */
+export const canRefill = showsAt;
