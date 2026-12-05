@@ -66,6 +66,7 @@ import { useSessionSelection } from "@/stores/session";
 import { useUiStore } from "@/stores/ui";
 
 import ChatView from "./ChatView";
+import { useDraft } from "./draft-store";
 import { useResolutions } from "./resolution-store";
 
 beforeEach(() => {
@@ -595,6 +596,8 @@ beforeEach(() => {
   resetConnection();
   useUiStore.setState({ ...initialUi, model: null, view: "chat" });
   useResolutions.getState().clear();
+  // N-GUI-2: the draft outlives the component too.
+  useDraft.getState().reset();
   useStoreScope.setState({
     root: "/Users/dev/.openalpaca",
     phase: "restored",

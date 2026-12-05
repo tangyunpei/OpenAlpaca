@@ -100,6 +100,7 @@ import { useProjectStore, workspaceOption } from "@/stores/project";
 import { useSessionSelection } from "@/stores/session";
 import { useUiStore, type ComposerMode } from "@/stores/ui";
 
+import { useDraft } from "./draft-store";
 import { useResolutions } from "./resolution-store";
 import {
   buildTranscript,
@@ -519,7 +520,10 @@ export function useChatSession(): ChatSession {
   /** Stable (`useCallback(…, [])`), so the session reset can depend on it. */
   const clearAttachments = attachments.clear;
 
-  const [draft, setDraft] = useState("");
+  // The one place the composer's text lives (N-GUI-2): above the view, so
+  // a look at another view keeps what was half written.
+  const draft = useDraft((s) => s.text);
+  const setDraft = useDraft((s) => s.setText);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);

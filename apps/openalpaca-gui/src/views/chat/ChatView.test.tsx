@@ -39,6 +39,7 @@ import { useUiStore } from "@/stores/ui";
 
 import ChatView from "./ChatView";
 import { FIRST_RUN_ACTION, FIRST_RUN_TITLE } from "./first-run";
+import { useDraft } from "./draft-store";
 import { useResolutions } from "./resolution-store";
 import type { WorkPaneRenderer } from "./WorkPaneSlot";
 
@@ -535,6 +536,8 @@ beforeEach(() => {
   // P2's rows outlive the component on purpose, so they have to be cleared
   // between tests the way the other window-lifetime stores are.
   useResolutions.getState().clear();
+  // N-GUI-2: the draft outlives the component too.
+  useDraft.getState().reset();
   // So does the record of prompts the daemon said are over (G1, Round G),
   // and these tests reuse request ids.
   clearConfirmationsOver();
@@ -6367,5 +6370,30 @@ describe("ChatView — the served store (N-GUI-1)", () => {
     expect(chatPosts()[1]?.headers.get("x-workspace-path")).toBe(
       "/Users/dev/openalpaca",
     );
+  });
+});
+
+/**
+ * N-GUI-2 — the draft lives above the view. The views are swapped, not
+ * stacked, so the chat view unmounts when the person looks at the Library;
+ * the text they were writing used to go with it.
+ */
+describe("ChatView — the draft outlives the view (N-GUI-2)", () => {
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  it("keeps the half-written text when the chat view is left and opened again", async () => {
+    renderChat();
+    fireEvent.change(await screen.findByLabelText("Message"), {
+      target: { value: "half written" },
+    });
+    cleanup();
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("half written");
+    expect(chatPosts()).toHaveLength(0);
   });
 });
