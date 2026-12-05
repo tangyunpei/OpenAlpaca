@@ -91,17 +91,34 @@ import { escapeHiddenLine } from "@/lib/hidden-chars";
 import { followupErrorMessage, type FollowupRecord } from "@/lib/api/followups";
 import { sessionErrorMessage } from "@/lib/api/sessions";
 import { steerErrorMessage, steerTask } from "@/lib/api/tasks";
-import type { ApprovalScope, PendingConfirmation } from "@/lib/api/types";
+import type {
+  ApprovalScope,
+  AttachmentRef,
+  PendingConfirmation,
+} from "@/lib/api/types";
 import type { ContinuedFrom } from "@/lib/chat-stream";
 import { isConfirmationOver } from "@/lib/confirmations-over";
 import { ApiError } from "@/lib/http";
 import { isTerminalRunStatus } from "@/lib/query-client";
 import { useProjectStore, workspaceOption } from "@/stores/project";
 import { useSessionSelection } from "@/stores/session";
+import { useStoreScope } from "@/stores/store-scope";
 import { useUiStore, type ComposerMode } from "@/stores/ui";
 
-import { useDraft } from "./draft-store";
+import {
+  canRefill,
+  currentOrigin,
+  showsAt,
+  useDraft,
+  type SendOp,
+} from "./draft-store";
 import { useResolutions } from "./resolution-store";
+import {
+  ACCEPTED_REPLY_FAILED,
+  classifySendFailure,
+  isAttachmentRefusal,
+  SEND_STATUS_UNKNOWN,
+} from "./send-outcome";
 import {
   buildTranscript,
   persistedLiveTurn,
@@ -287,7 +304,14 @@ export interface ChatSession {
   setDraft: (value: string) => void;
   send: () => void;
   sending: boolean;
+  /** A steer's or a queued follow-up's refusal (a chat send's is `sendOps`). */
   sendError: string | null;
+  /**
+   * The chat sends that did not plainly succeed, made from where the box is
+   * now (N-GUI-2): each with its status line, and what was kept read-only.
+   */
+  sendOps: SendOp[];
+  discardSendOp: (id: number) => void;
 
   /**
    * The files this turn will carry (U5), in pick order.
@@ -524,6 +548,15 @@ export function useChatSession(): ChatSession {
   // a look at another view keeps what was half written.
   const draft = useDraft((s) => s.text);
   const setDraft = useDraft((s) => s.setText);
+  const takeDraft = useDraft((s) => s.take);
+  const restoreDraft = useDraft((s) => s.restoreIfUntouched);
+  const recordSend = useDraft((s) => s.record);
+  const clearLinesAt = useDraft((s) => s.clearLinesAt);
+  const discardSendOp = useDraft((s) => s.discard);
+  const noteConversation = useDraft((s) => s.noteConversation);
+  const allSendOps = useDraft((s) => s.ops);
+  const generation = useDraft((s) => s.gen);
+  const storeRoot = useStoreScope((s) => s.root);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -1174,6 +1207,20 @@ export function useChatSession(): ChatSession {
     ],
   );
 
+  // The conversation the daemon reports is where an unpinned box is (N-GUI-2).
+  useEffect(() => {
+    if (history.data !== undefined) noteConversation(history.data.session_id);
+  }, [history.data, noteConversation]);
+
+  const sendOps = useMemo(() => {
+    const here = {
+      gen: generation,
+      root: storeRoot,
+      conv: selectedSessionId ?? history.data?.session_id ?? null,
+    };
+    return allSendOps.filter((op) => showsAt(op.origin, here));
+  }, [allSendOps, generation, storeRoot, selectedSessionId, history.data]);
+
   const send = useCallback(() => {
     const text = draft.trim();
     if (text === "" || sending) return;
@@ -1280,15 +1327,26 @@ export function useChatSession(): ChatSession {
       return;
     }
 
-    // Only the chips the daemon actually holds: an upload it refused never
-    // travels, and the chip stays on screen saying why.
-    const refs = attachments.refs;
+    // The chips the daemon actually holds leave the box at the press (Astra,
+    // n): the send owns them now, and only a refusal or a proven non-send
+    // at an untouched box gives them back. A chip whose upload failed was
+    // never going to travel; it stays, and goes when the turn is accepted.
+    const sentChips = attachments.take();
+    const refs: AttachmentRef[] = sentChips.flatMap((chip) =>
+      chip.fileId === null ? [] : [{ file_id: chip.fileId }],
+    );
+    const failedKeys = attachments.items
+      .filter((chip) => chip.state === "failed")
+      .map((chip) => chip.key);
     const ticket = noteChatStarted();
+    const origin = currentOrigin();
+    clearLinesAt(origin);
+    let fetched = false;
     let accepted = false;
 
     setSendError(null);
     setSending(true);
-    setDraft("");
+    const postClearRev = takeDraft();
     setPending({
       text,
       sent: text,
@@ -1323,31 +1381,81 @@ export function useChatSession(): ChatSession {
             ? {}
             : { sessionId: selectedSessionId }),
         },
-        () => {
-          accepted = true;
+        {
+          onFetch: () => {
+            fetched = true;
+          },
+          onAccepted: () => {
+            accepted = true;
+          },
         },
       )
       .then(() => {
-        // Accepted: the files are the turn's now. A refusal leaves the chips
-        // alone, so a retry does not re-upload what the daemon already holds.
-        attachments.clear();
+        // Accepted: the failed chips that were in the box go, as before; a
+        // chip added since stays.
+        attachments.removeKeys(failedKeys);
       })
       .catch((error: unknown) => {
-        // Only a turn the daemon did not accept gives its start back: one it
-        // accepted whose stream could not open has started all the same.
-        if (!accepted) withdrawStart(ticket);
-        // A refused *session* is its own fact — archived elsewhere, or on
-        // another lane — and reads nothing like a transport failure.
-        setSendError(
-          error instanceof ApiError && (error.code ?? "").startsWith("SESSION")
-            ? sessionErrorMessage(error)
-            : error instanceof Error
-              ? error.message
-              : "Could not reach the daemon",
-        );
-        // Put the text back rather than losing it.
-        setDraft(text);
-        setPending(null);
+        // N-GUI-2's dispatch boundary: only proof says "refused" or "not
+        // sent"; a send that may have reached the daemon is "unknown" and is
+        // never put back in the box. Everything below writes to the window's
+        // store, so it holds when this view has been left meanwhile.
+        const failure = classifySendFailure({ fetched, accepted, error });
+        if (failure === "refused" || failure === "not_sent") {
+          // Only a turn the daemon never took gives its start back.
+          withdrawStart(ticket);
+        }
+        if (accepted) attachments.removeKeys(failedKeys);
+        else setPending(null);
+        const names = sentChips.map((chip) => chip.name);
+
+        if (failure === "accepted_reply_failed") {
+          // The turn is the daemon's: its row stays, and nothing is kept as
+          // unsent (Astra, j and o).
+          recordSend({
+            origin,
+            failure,
+            line: ACCEPTED_REPLY_FAILED,
+            text: "",
+            files: [],
+          });
+          return;
+        }
+        if (failure === "unknown") {
+          recordSend({
+            origin,
+            failure,
+            line: SEND_STATUS_UNKNOWN,
+            text,
+            files: names,
+          });
+          return;
+        }
+
+        // Refused, or never sent: the text goes back only into the box it
+        // left, untouched since; otherwise it is kept read-only at its origin.
+        const refilled =
+          canRefill(origin, currentOrigin()) &&
+          restoreDraft(text, postClearRev);
+        const chipsBack =
+          refilled &&
+          !isAttachmentRefusal(error) &&
+          attachments.restore(sentChips);
+        recordSend({
+          origin,
+          failure,
+          // A refused *session* is its own fact — archived elsewhere, or on
+          // another lane — and reads nothing like a transport failure.
+          line:
+            error instanceof ApiError &&
+            (error.code ?? "").startsWith("SESSION")
+              ? sessionErrorMessage(error)
+              : error instanceof Error
+                ? error.message
+                : "Could not reach the daemon",
+          text: refilled ? "" : text,
+          files: chipsBack ? [] : names,
+        });
       })
       .finally(() => setSending(false));
   }, [
@@ -1368,6 +1476,10 @@ export function useChatSession(): ChatSession {
     attachments,
     noteChatStarted,
     withdrawStart,
+    takeDraft,
+    restoreDraft,
+    recordSend,
+    clearLinesAt,
   ]);
 
   /**
@@ -1551,6 +1663,8 @@ export function useChatSession(): ChatSession {
     send,
     sending,
     sendError,
+    sendOps,
+    discardSendOp,
 
     attachments: attachments.items,
     attachmentError: attachments.error,

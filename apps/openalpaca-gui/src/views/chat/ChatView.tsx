@@ -72,6 +72,7 @@ import { FilePanelSlot } from "./FilePanelSlot";
 import { firstRunState } from "./first-run";
 import { FirstRunCard } from "./FirstRunCard";
 import { Transcript } from "./Transcript";
+import { SendOutcomeEntries } from "./SendOutcomeEntries";
 import { useChatSession } from "./useChatSession";
 import { useSessionSidebar } from "./useSessionSidebar";
 import { WorkingStateCard } from "./WorkingStateCard";
@@ -708,6 +709,10 @@ export default function ChatView({
                 {session.sendError}
               </p>
             )}
+            <SendOutcomeEntries
+              ops={session.sendOps}
+              onDiscard={session.discardSendOp}
+            />
           </div>
         </div>
 

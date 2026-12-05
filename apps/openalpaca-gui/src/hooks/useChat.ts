@@ -50,6 +50,7 @@ import {
   type ChatStreamHandle,
   type ChatStreamState,
   type SendChatOptions,
+  type SendChatProgress,
 } from "@/lib/chat-stream";
 import {
   isConfirmationOver,
@@ -158,11 +159,15 @@ export interface ChatStreamController {
   blocked: boolean;
   active: boolean;
   /**
-   * Send a turn and open its stream. `onAccepted` runs once the daemon has
-   * accepted the turn (`POST /v1/chat` answered), before the stream opens:
-   * a rejection after it is a turn that started, not one that was refused.
+   * Send a turn and open its stream. `progress.onFetch` runs as the request
+   * leaves the window, `progress.onAccepted` once the daemon answered `2xx`,
+   * before the stream opens: a rejection after it is a turn that started,
+   * not one that was refused.
    */
-  send: (options: SendChatOptions, onAccepted?: () => void) => Promise<void>;
+  send: (
+    options: SendChatOptions,
+    progress?: SendChatProgress,
+  ) => Promise<void>;
   /**
    * Approve/deny the oldest pending confirmation, or a named one.
    *
@@ -308,14 +313,14 @@ export function useChatStream(
   }, [state.phase, client]);
 
   const send = useCallback(
-    async (options: SendChatOptions, onAccepted?: () => void) => {
+    async (options: SendChatOptions, progress?: SendChatProgress) => {
       handleRef.current?.close();
       handleRef.current = null;
 
-      const { stream_id, lane_key } = await sendChatMessage(options);
-      // The POST was accepted: whatever happens to the stream below, the
-      // turn has started (N-GUI-1's start tickets read this).
-      onAccepted?.();
+      // `onAccepted` fires at the daemon's `2xx`: whatever happens below —
+      // an unreadable body, a stream that cannot open — the turn has started
+      // (N-GUI-1's start tickets, N-GUI-2's outcome read this).
+      const { stream_id, lane_key } = await sendChatMessage(options, progress);
       // Immediately — the worker sleeps 100 ms and there is no replay.
       handleRef.current = await startChatStream({
         streamId: stream_id,

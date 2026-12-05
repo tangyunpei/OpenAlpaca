@@ -6270,9 +6270,20 @@ describe("ChatView — the served store (N-GUI-1)", () => {
     const box = await screen.findByLabelText("Message");
     fireEvent.change(box, { target: { value: "first" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(box).toHaveValue("first"));
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(chatPosts()).toHaveLength(1);
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    await waitFor(() =>
+      expect(useDraft.getState().ops.map((op) => op.line)).toEqual([
+        "Accepted, but the reply connection failed",
+      ]),
+    );
+    // N-GUI-2: the daemon took the turn, so its text is not put back to be
+    // sent twice (Astra, decision j). Its line belongs to a connection that
+    // ended before the store was known, so this window does not draw it
+    // (an unverified origin is isolated, decision l).
+    expect(box).toHaveValue("");
+    expect(
+      screen.queryByText("Accepted, but the reply connection failed"),
+    ).toBeNull();
 
     fixtureHost!.answerConnection({
       baseUrl: "http://127.0.0.1:9999",
@@ -6395,5 +6406,201 @@ describe("ChatView — the draft outlives the view (N-GUI-2)", () => {
     renderChat();
     expect(await screen.findByLabelText("Message")).toHaveValue("half written");
     expect(chatPosts()).toHaveLength(0);
+  });
+});
+
+/**
+ * N-GUI-2 — a chat send's outcome, at the daemon's dispatch boundary. Every
+ * daemon here is the fake transport; an answer is held back (`held`) so it
+ * can arrive after typing, after a file is added, or after the view is left.
+ */
+describe("ChatView — a send's outcome (N-GUI-2)", () => {
+  function chatPosts(): RecordedRequest[] {
+    return requests.filter(
+      (r) => r.method === "POST" && new URL(r.url).pathname === "/v1/chat",
+    );
+  }
+
+  /** `POST /v1/chat` answers only when the test says so. */
+  function held(): { answer: (response: Response) => void } {
+    let answer!: (response: Response) => void;
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    chatSendReply = () => reply as unknown as Response;
+    return { answer: (response) => act(() => answer(response)) };
+  }
+
+  function refusal(): Response {
+    return new Response(
+      JSON.stringify({ error: { code: "BAD_REQUEST", message: "refused" } }),
+      { status: 400 },
+    );
+  }
+
+  async function readyChip(name: string): Promise<void> {
+    await pick(textFile(name));
+    await screen.findByLabelText("ready");
+  }
+
+  function type(text: string): void {
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: text },
+    });
+  }
+
+  function pressSend(): void {
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  }
+
+  it("keeps newer typing when a refusal comes late, and offers the refused text read-only to discard", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(box).toHaveValue("");
+
+    type("second");
+    send.answer(refusal());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(box).toHaveValue("second");
+    expect(screen.getByText(/You have an unsent draft\./)).toBeInTheDocument();
+    expect(screen.queryByText("first")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "View draft" }));
+    expect(screen.getByText("first")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Discard this draft" }));
+    expect(screen.getByText("first")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm discard" }));
+    expect(screen.queryByText("first")).toBeNull();
+    expect(screen.queryByText(/You have an unsent draft\./)).toBeNull();
+    expect(box).toHaveValue("second");
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("never puts back, or sends again, a message whose status is unknown", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await readyChip("notes.txt");
+    chatSendReply = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Send status unknown.",
+    );
+    expect(box).toHaveValue("");
+    // Its text and its file, read-only under its line; never called unsent.
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Remove notes.txt" }),
+    ).toBeNull();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+
+    // The next send carries neither the text nor the file.
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    type("again");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.body).toMatchObject({
+      content: "again",
+      attachments: [],
+    });
+  });
+
+  it("gives the text back when the request never left the window", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    fixtureHost!.answer("ensureDaemonRunning", () =>
+      Promise.reject(new Error("daemon gone")),
+    );
+    act(() => resetConnection());
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() => expect(box).toHaveValue("hello"));
+    expect(chatPosts()).toHaveLength(0);
+    expect(screen.queryByText(/unsent draft|Send status unknown/)).toBeNull();
+  });
+
+  it("reads an answer it cannot read as a turn the daemon took", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    chatSendReply = () => new Response("not json", { status: 200 });
+    type("hello");
+    pressSend();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Accepted, but the reply connection failed",
+    );
+    expect(box).toHaveValue("");
+    // The sent turn's row stays; nothing is kept as unsent.
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("takes the files out of the box at the press; one added meanwhile stays sendable, and a refusal returns the earlier one by name only", async () => {
+    renderChat();
+    const box = await screen.findByLabelText("Message");
+    await readyChip("x.txt");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]?.body).toMatchObject({
+      attachments: [{ file_id: "file-x.txt" }],
+    });
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+
+    await readyChip("y.txt");
+    send.answer(refusal());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(
+      screen.getByRole("button", { name: "Remove y.txt" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+    expect(screen.getByText("x.txt")).toBeInTheDocument();
+    // Adding y changed the box, so the text is kept read-only, not refilled.
+    expect(box).toHaveValue("");
+    expect(screen.getByText(/You have an unsent draft\./)).toBeInTheDocument();
+
+    chatSendReply = () => json({ stream_id: "stream-1", lane_key: "user:gui" });
+    type("next");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(2));
+    expect(chatPosts()[1]?.body).toMatchObject({
+      attachments: [{ file_id: "file-y.txt" }],
+    });
+  });
+
+  it("puts a refused message's text back out of view, and its files by name, when the chat view was left before the answer", async () => {
+    renderChat();
+    await screen.findByLabelText("Message");
+    await readyChip("x.txt");
+    const send = held();
+    type("first");
+    pressSend();
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+
+    cleanup();
+    send.answer(refusal());
+    await act(async () => {});
+
+    renderChat();
+    expect(await screen.findByLabelText("Message")).toHaveValue("first");
+    expect(await screen.findByRole("alert")).toHaveTextContent("refused");
+    expect(screen.getByText("x.txt")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove x.txt" })).toBeNull();
+    expect(screen.queryByText(/unsent draft/)).toBeNull();
+    expect(chatPosts()).toHaveLength(1);
   });
 });

@@ -648,12 +648,28 @@ name, its size and one of three states:
 
 - **Send is off while an upload is in flight**, so a turn can never go out
   missing a file you attached.
-- The chips clear once the daemon has accepted the turn. If it refuses the
-  turn, your files are still there and are not re-uploaded.
+- Pressing Send takes the message and its ready files out of the box. If the
+  daemon refuses the turn, or the window could not reach any daemon, both come
+  back, once, as long as you have not changed the box since; your files are
+  not re-uploaded. If you typed, cleared or changed the files meanwhile, what
+  you have now stays, the refused message is kept under its error line as
+  "You have an unsent draft." (**View draft** shows it, read-only, with
+  **Discard this draft**, then **Confirm discard**), and its files are listed
+  there by name: attach them again to send them.
+- If the daemon took the turn but its reply could not be followed, the line
+  says "Accepted, but the reply connection failed" and nothing comes back to
+  the box: the turn is already running. If the window cannot tell whether the
+  daemon received it, the line says "Send status unknown." and shows the text
+  and file names read-only under it; nothing is put back or sent again.
+- These lines stay with the conversation and store they were sent from, also
+  across a look at another view. A plain error line goes at your next send
+  from there; a kept message stays until you quit the app, or until you
+  discard it when it is an unsent draft.
 - The chips also clear when you switch to another conversation or start a new
   chat: files belong to the conversation you attached them in. Re-attach them
   if you meant them for the new one. The text you had typed is *not* cleared —
-  it stays with the window.
+  it stays with the window, also when you look at another view and come back;
+  it is not kept after the app quits.
 - A file is filed under the project of the conversation it is for: a
   conversation you picked from the list that has a project takes its files
   there, even when this window's project is another one, because its turns run

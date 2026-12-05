@@ -26,6 +26,12 @@ export interface ApiRequestInit {
   query?: Record<string, QueryValue>;
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  /**
+   * Called immediately before each `fetch` this request makes (a `401` resent
+   * makes two). A failure before the first call never left the window: no
+   * request reached any daemon (N-GUI-2's "proven not sent").
+   */
+  onFetch?: () => void;
 }
 
 /** A non-2xx response, or a transport failure, from the daemon. */
@@ -208,6 +214,7 @@ async function send(
 
   let response: Response;
   try {
+    init.onFetch?.();
     response = await fetch(url, {
       method: init.method ?? "GET",
       headers: buildHeaders(info, init),
